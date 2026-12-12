@@ -1,3 +1,4 @@
+use crate::feed::Feed;
 use crate::{
     i18n::Language,
     model::{ApiError, Method, Request, Response, encode},
@@ -296,6 +297,11 @@ impl GitHubDemo {
         let parts: Vec<_> = path.split('/').collect();
         if method == Method::Get {
             let response = match parts.as_slice() {
+                ["notifications"] => crate::feed::demo(
+                    Feed::Inbox,
+                    crate::provider::Provider::Github,
+                    self.language,
+                ),
                 ["user"] => json!({"login":"demo"}),
                 ["user", "repos"] => Value::Array(page(self.repositories.clone(), query)),
                 ["user", "orgs"] => Value::Array(page(
@@ -341,6 +347,16 @@ impl GitHubDemo {
                         .ok_or_else(not_found)?;
                     match rest {
                         [] => repo,
+                        ["releases"] => crate::feed::demo(
+                            Feed::Releases,
+                            crate::provider::Provider::Github,
+                            self.language,
+                        ),
+                        ["commits"] => crate::feed::demo(
+                            Feed::Commits,
+                            crate::provider::Provider::Github,
+                            self.language,
+                        ),
                         ["contents"] | ["contents", ""] => Value::Array(page(
                             vec![
                                 json!({"name":"README.md","path":"README.md","sha":"1111111111111111111111111111111111111111","type":"file"}),

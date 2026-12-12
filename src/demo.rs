@@ -1,3 +1,4 @@
+use crate::feed::Feed;
 use crate::i18n::Language;
 use crate::model::{ApiError, Method, Request, Response, SETTINGS, value_label};
 use serde_json::{Value, json};
@@ -115,6 +116,13 @@ impl Demo {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         let params = params(query)?;
         if method == Method::Get && !text {
+            if parts == ["todos"] {
+                return Ok(Response::Json(crate::feed::demo(
+                    Feed::Inbox,
+                    crate::provider::Provider::Gitlab,
+                    self.language,
+                )));
+            }
             if parts == ["projects"] {
                 return list(self.projects.clone(), &params);
             }
@@ -152,6 +160,18 @@ impl Demo {
         let project_id = identifier(project_id)?;
         let project = self.project(project_id)?.clone();
         match (method, rest) {
+            (Method::Get, ["releases"]) if !text => Ok(Response::Json(crate::feed::demo(
+                Feed::Releases,
+                crate::provider::Provider::Gitlab,
+                self.language,
+            ))),
+            (Method::Get, ["repository", "commits"]) if !text => {
+                Ok(Response::Json(crate::feed::demo(
+                    Feed::Commits,
+                    crate::provider::Provider::Gitlab,
+                    self.language,
+                )))
+            }
             (Method::Put, []) if !text => {
                 let fields = body
                     .and_then(Value::as_object)

@@ -387,6 +387,15 @@ fn table_columns(
     provider: Provider,
 ) -> (Vec<&'static str>, Vec<Constraint>) {
     let (a, b, c) = match view {
+        View::Feed(feed) => (
+            feed.title(language),
+            if feed == crate::feed::Feed::Commits {
+                language.text("AUTHOR", "АВТОР")
+            } else {
+                language.text("TYPE", "ТИП")
+            },
+            language.text("DATE", "ДАТА"),
+        ),
         View::Projects | View::Favorites => (
             if provider == Provider::Github {
                 language.text("REPOSITORY", "РЕПОЗИТОРИЙ")
@@ -472,6 +481,15 @@ fn table_columns(
 fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> Vec<Cell<'a>> {
     let language = state.language;
     let (name, sub, status, third) = match view {
+        View::Feed(feed) => {
+            let item = feed.entry(row, language);
+            (
+                item.title.to_owned(),
+                item.subtitle.to_owned(),
+                item.kind.to_owned(),
+                date(item.date),
+            )
+        }
         View::Projects | View::Favorites => {
             let star = if state.favorites.contains(&number(row, "id")) {
                 " "
@@ -943,6 +961,12 @@ fn details(frame: &mut Frame, area: Rect, state: &State) {
                 Line::from(""),
                 Line::styled(language.text("Enter — open", "Enter — открыть"), fg(MUTED)),
             ],
+            View::Feed(feed) => feed
+                .describe(row, language)
+                .lines()
+                .take(80)
+                .map(|s| Line::from(s.to_owned()))
+                .collect(),
             _ => vec![
                 Line::styled(state.title(state.context.view), fg(MUTED)),
                 Line::from(""),
@@ -1236,6 +1260,7 @@ fn status_line(frame: &mut Frame, area: Rect, state: &State) {
 fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: &State) {
     let language = state.language;
     let (width, height) = match popup {
+        Popup::Reader { .. } => (98, area.height.saturating_sub(4)),
         Popup::Help => (90, 23),
         Popup::Input { .. } => (85, 10),
         Popup::Confirm { .. } => (90, 18),
@@ -1247,6 +1272,7 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
     );
     frame.render_widget(Clear, popup_area);
     let title = match popup {
+        Popup::Reader { title, .. } => title.as_str(),
         Popup::Help => language.text(" ? Keybindings ", " ? Клавиши "),
         Popup::Input { title, .. } | Popup::Confirm { title, .. } => title.as_str(),
     };
@@ -1254,6 +1280,22 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
     match popup {
+        Popup::Reader { text, .. } => {
+            let parts = Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).split(inner);
+            frame.render_widget(
+                Paragraph::new(text.as_str())
+                    .wrap(Wrap { trim: false })
+                    .scroll((scroll, 0)),
+                parts[0],
+            );
+            frame.render_widget(
+                Paragraph::new(
+                    language.text("↑ ↓ scroll     Esc close", "↑ ↓ прокрутка     Esc закрыть"),
+                )
+                .style(fg(CYAN)),
+                parts[1],
+            );
+        }
         Popup::Help => {
             let lines = [
                 language.text(

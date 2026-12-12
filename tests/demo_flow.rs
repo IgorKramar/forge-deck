@@ -233,3 +233,30 @@ fn github_navigation_settings_and_ci_follow_native_contracts() {
         assert!(app.state.object.is_null());
     }
 }
+
+#[test]
+fn native_inbox_releases_and_commit_history() {
+    use gitlab_deck::{feed::Feed, provider::Provider};
+    for provider in [Provider::Gitlab, Provider::Github] {
+        let mut app = App::new(provider.demo_host().to_owned(), true);
+        app.state.provider = provider;
+        let mut api = Api::new_for(&app.state.host, true, Language::En, provider).unwrap();
+        let init = app.refresh();
+        settle(&mut app, &mut api, init);
+        for (key, feed, fragment) in [
+            ('h', Feed::Commits, "7f3a91"),
+            ('t', Feed::Releases, "v2.1"),
+            ('5', Feed::Inbox, "review_requested"),
+        ] {
+            press(&mut app, &mut api, KeyCode::Char(key));
+            assert_eq!(app.state.context.view, View::Feed(feed));
+            press(&mut app, &mut api, KeyCode::Enter);
+            assert!(
+                matches!(&app.state.popup,Some(Popup::Reader{text,..}) if text.contains(fragment))
+            );
+            press(&mut app, &mut api, KeyCode::Esc);
+            press(&mut app, &mut api, KeyCode::Esc);
+            assert_eq!(app.state.context.view, View::Projects);
+        }
+    }
+}

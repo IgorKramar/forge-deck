@@ -6,6 +6,7 @@ pub const PAGE_SIZE: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
+    Feed(crate::feed::Feed),
     Projects,
     Groups,
     Favorites,
@@ -30,6 +31,7 @@ impl View {
 
     pub fn title_in(self, language: Language) -> &'static str {
         match self {
+            Self::Feed(feed) => feed.title(language),
             Self::Projects => language.text("Projects", "Проекты"),
             Self::Groups => language.text("Groups", "Группы"),
             Self::Favorites => language.text("Favorites", "Избранное"),
@@ -187,6 +189,10 @@ pub enum InputPurpose {
 #[derive(Clone, Debug)]
 pub enum Popup {
     Help,
+    Reader {
+        title: String,
+        text: String,
+    },
     Input {
         title: String,
         value: String,

@@ -1,3 +1,4 @@
+use crate::feed::Feed;
 use crate::{model::*, provider::Provider};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
@@ -134,6 +135,11 @@ impl App {
             })
         };
         let list = match c.view {
+            View::Feed(Feed::Inbox) => format!("todos?state=pending&{page}"),
+            View::Feed(Feed::Commits) => {
+                format!("projects/{}/repository/commits?{page}", project()?)
+            }
+            View::Feed(Feed::Releases) => format!("projects/{}/releases?{page}", project()?),
             View::Projects => match &c.group {
                 Some(group) => format!(
                     "groups/{}/projects?{page}&include_subgroups=true&with_shared=false&simple=true&order_by=last_activity_at&sort=desc&search={search}",
@@ -289,6 +295,9 @@ impl App {
         let repo = || self.github_repo();
         let endpoint =
             match c.view {
+                View::Feed(Feed::Inbox) => format!("notifications?all=false&{page}"),
+                View::Feed(Feed::Commits) => format!("{}/commits?{page}", repo()?),
+                View::Feed(Feed::Releases) => format!("{}/releases?{page}", repo()?),
                 View::Projects if !c.query.is_empty() => {
                     let query = if let Some(group) = &c.group {
                         format!("org:{} {}", string(group, "full_path"), c.query)
@@ -603,6 +612,14 @@ impl App {
         c.page = 1;
         c.query.clear();
         match c.view {
+            View::Feed(feed) => {
+                self.state.popup_scroll = 0;
+                self.state.popup = Some(Popup::Reader {
+                    title: feed.title(self.state.language).into(),
+                    text: feed.describe(&row, self.state.language),
+                });
+                return vec![];
+            }
             View::Projects | View::Favorites => {
                 c.project = Some(row);
                 c.group = None;
@@ -687,6 +704,7 @@ impl App {
         if !matches!(
             self.state.context.view,
             View::Projects
+                | View::Feed(_)
                 | View::Groups
                 | View::MergeRequests
                 | View::MrDiff
@@ -1041,7 +1059,7 @@ impl App {
             return Vec::new();
         };
         match popup {
-            Popup::Help => {
+            Popup::Help | Popup::Reader { .. } => {
                 match key.code {
                     KeyCode::Down | KeyCode::Char('j') => {
                         self.state.popup_scroll = self.state.popup_scroll.saturating_add(1)
@@ -1272,6 +1290,12 @@ impl App {
                 }
                 Vec::new()
             }
+            KeyCode::Char('5') => self.navigate(Context {
+                view: View::Feed(Feed::Inbox),
+                ..Context::default()
+            }),
+            KeyCode::Char('t') => self.project_view(View::Feed(Feed::Releases)),
+            KeyCode::Char('h') => self.project_view(View::Feed(Feed::Commits)),
             KeyCode::Char('1') => self.global(0),
             KeyCode::Left | KeyCode::Right if self.state.context.view.is_text() => {
                 self.state.scroll_x = self
@@ -1550,6 +1574,29 @@ impl App {
                         ));
                     }
                     self.state.rows = items.clone();
+                    if let View::Feed(feed) = view {
+                        let query = self.state.context.query.to_lowercase();
+                        let lang = self.state.language;
+                        if !query.is_empty() {
+                            self.state.rows.retain(|row| {
+                                feed.describe(row, lang).to_lowercase().contains(&query)
+                            });
+                        }
+                        self.notice(match (feed, self.state.provider) {
+                            (Feed::Inbox, Provider::Github) => lang.text(
+                                "Unread notifications · / filter page · R refresh",
+                                "Непрочитанные уведомления · / фильтр страницы · R обновить",
+                            ),
+                            (Feed::Inbox, Provider::Gitlab) => lang.text(
+                                "Pending to-dos · / filter page · R refresh",
+                                "Ожидают внимания · / фильтр страницы · R обновить",
+                            ),
+                            _ => lang.text(
+                                "Enter details · / filter page · [ ] pages",
+                                "Enter подробнее · / фильтр страницы · [ ] страницы",
+                            ),
+                        });
+                    }
                     if (matches!(view, View::Jobs | View::Repository | View::Favorites)
                         || self.state.provider == Provider::Github
                             && matches!(view, View::Branches | View::Groups))
