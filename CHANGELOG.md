@@ -1,6 +1,13 @@
 # Changelog / История изменений
 
-## 0.4.0 — Unreleased / В разработке
+## 0.5.0 — Unreleased / В разработке
+
+- Select a diff line, comment, reply and review a specific revision. GitHub supports three review decisions. GitLab approval depends on the server's permission response. Both merge flows send the expected SHA.
+- Recover local drafts, edit with F3, check a missing acknowledgement with F6. Known stale positions and uncertain writes stay locked.
+- Добавлены комментарии к строкам, ответы в обсуждениях и одобрение изменений. В GitHub можно запросить исправления или оставить отзыв без решения. При слиянии на обеих платформах передаётся ожидаемый SHA.
+- Черновики сохраняются между запусками. F3 открывает редактор, F6 сверяет неизвестный результат без повторной отправки. [Условия и ограничения](docs/releases/v0.5.0.md).
+
+## 0.4.0 — Development baseline / Предыдущая сборка
 
 - Search commands and recent projects with `w`, read assigned issues and inbox items, inspect commits and release notes.
 - Compare numbered hunks side by side, read inline feedback and draft a general comment. F2 checks the destination, F4 confirms publication. One draft lives in memory.

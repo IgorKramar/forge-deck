@@ -21,11 +21,12 @@ PUBLIC_DOCS = {
         "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md",
         "docs/guide.md", "docs/guide.ru.md", "docs/roadmap.md",
         "docs/research.md", "docs/integrations.md", "docs/distribution.md",
-        "docs/adr/0003-session-and-review.md", "docs/releases/v0.4.0.md",
+        "docs/adr/0003-session-and-review.md", "docs/releases/v0.4.0.md", "docs/releases/v0.5.0.md",
         "docs/screenshots/tour/demo.cast", "docs/brand/mark.svg",
         *["docs/screenshots/tour/" + name + ".png" for name in (
             "actions", "compact", "daylight", "diff", "inbox", "inline", "issue",
-            "issues", "log", "pipelines", "releases", "repositories", "review", "split", "workspace"
+            "issues", "log", "pipelines", "releases", "repositories", "review", "split", "workspace",
+            "line-preview", "merge-preview", "cursor", "conversation"
         )],
         "docs/adr/0001-terminal-and-authentication.md", "docs/adr/0002-multiple-forges.md",
         "docs/screenshots/projects.png", "docs/screenshots/pipelines.png", "docs/screenshots/settings.png",
@@ -139,7 +140,7 @@ def check(root, meta, target, archive, tag, commit):
         executable = temp / name / meta["name"]
         scripts = ["terminal_smoke.py"]
         if meta["name"] == "forge-deck":
-            scripts.append("provider_hosts.py")
+            scripts.extend(["provider_hosts.py","recovery_pty.py"])
         for script in scripts:
             subprocess.run([sys.executable, str(root / "tests" / script), str(executable)],
                            cwd=temp, env=environment, check=True, timeout=120)

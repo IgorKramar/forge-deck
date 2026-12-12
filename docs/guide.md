@@ -1,4 +1,4 @@
-# Forge Deck 0.4 · User guide
+# Forge Deck 0.5 · User guide
 
 [Русский](guide.ru.md) · [Installation](../README.md#install) · [Keys](../README.md#keys) · [Security](../SECURITY.md)
 
@@ -15,15 +15,35 @@ Use `forge-deck --demo --workspace --provider github` to try the workflow offlin
 
 ## Review a change
 
-Select a repository, press `m`, then Enter. Verify author, source, target, draft, reviewers and head when returned. A question mark or dash is unknown. A mergeability indication is not authorization. Press `d` for the patch. Use `v` for two columns at 110 or more columns with main focus. Use `{` / `}` for files and `K` / `J` for hunks. Search with `/`, then `n` / `N` on this page. `[` and `]` change API pages. Rust highlighting covers leading keywords and comments. An absent, truncated or malformed patch may prevent a complete review. Check the forge before making a decision.
+Open a repository, press `m`, select a change and press Enter. Check the author, branches, draft status, reviewers and HEAD. A dash or question mark means the server did not supply a value. Start with `--demo` for practice or `--read-only` to inspect real changes without sending anything.
 
-`u` shows GitHub review comments or GitLab discussions. GitHub may return only the original position. GitLab resolution flags appear only where supplied. Review comments are read-only. `c` opens the general conversation. GitLab notes can include system events. Approvals, inline replies and merge are outside this build.
+Press `d` for the diff. Use `{` and `}` to jump between files, `K` and `J` for hunks, `/` to search the current page and `n` or `N` to move between matches. Use `[` and `]` for API pages. A missing patch, a warning or an API limit may hide changes. Check the original diff before deciding.
 
-## Write a general comment
+- **Comment on a line.** Focus the main pane. Use `j` and `k` or the arrows to bring the line to the top. The `>` marker selects the source line for `a`. At 110 columns or more, `v` switches to a side-by-side diff. On a replacement, press `|` to switch between the removed and added lines. Check the file and line numbers in the preview. File headings, hunk headers and incomplete patches are unavailable for commenting.
+- **Reply in a thread.** Press `u` to read review comments. Scroll the intended discussion to the top and press `a`. GitHub replies go to the root comment. Original positions may refer to an older revision. GitLab shows open or resolved status when supplied. Standalone notes and system events may not accept replies.
+- **Leave a general comment.** Open a change or an issue, then press `c` and `a`. General comments do not submit a review.
 
-From the conversation opened with `c`, press `a`. Enter creates a newline. Paste Markdown as text. F2 reloads the destination, checks identity, open state and lock flags and shows a plain-text preview. Read the host, project, number and full text. Scroll with the arrows. F4 sends once within 60 seconds. Esc returns to editing. An external CLI account switch is not detected. Do not change accounts mid-session.
+Return to the change details with Esc. Press `A` to approve where permitted. GitHub also supports `X` to request changes and `C` for a comment-only review. Both require a message. GitLab approval takes no text. Line comments are posted individually. There is no batch submission.
 
-One draft stays in process memory. Esc from editing keeps it for this destination. Press `a` there to resume. Ctrl+D then F4 discards it. A draft blocks server switching. It does not survive process loss. Keep a separate copy of long work. The serialized JSON limit is 32 KiB. Lines starting with a slash are rejected on GitLab to avoid quick actions. If delivery is unknown, look up the comment on the server before discarding the draft. The app will not retry it. A successful write refreshes the current page, which may not contain the new comment.
+**Merge changes only when authorized.** From change details, `M` starts the merge flow. Check the server, account, repository, change number, source and target branches, HEAD, checks and approvals. GitHub uses a merge commit. GitLab uses the project's merge strategy. Check required policies on the forge itself, particularly when data is missing. Server rules still apply. See the [capability matrix](releases/v0.5.0.md).
+
+## Edit, preview and confirm
+
+Type or paste multiline Markdown. Enter inserts a newline, Tab inserts four spaces, arrows move the cursor and Home or End move within a line. The serialized request must fit in 32 KiB including JSON escaping and position fields. Remove lines starting with `/` on GitLab to avoid quick actions.
+
+`F3` opens a trusted foreground editor for actions that accept text. Set `EDITOR` to one executable such as `nvim` or an absolute path, without flags or shell commands. Save and exit to return. The editor gets a private temporary Markdown file. Its plugins, backups and history remain under your control. Invalid output or a failed editor leaves the original draft intact.
+
+1. Press `F2` to check the destination and preview the action. Scroll with the arrows. The preview shows the plain Markdown source. Esc returns to editing.
+2. Press `F4` to recheck and send once. The check must finish before the 60-second preview expires. Enter never confirms. If the branch or revision changed, reload the change and review the new position. Keep the same CLI login throughout the session.
+3. Press Esc while editing to close the draft. To remove it locally, use Ctrl+D then `F4` in the discard dialog. Discarding a draft cannot undo a server action.
+
+## Recover a draft or check delivery
+
+In a live session, reopen the same action on the same target under the same account, even after restarting. One draft is stored per provider, host, viewer, object and action type. The project is checked when the draft reopens. Two inline drafts on different lines of one change share a slot. If you select a different line, thread or revision, the saved text stays locked. Return to the original position or preserve the text separately before discarding it. A second session cannot edit the same locked draft.
+
+Drafts contain **unencrypted text** in `$XDG_STATE_HOME/forge-deck/drafts` or `~/.local/state/forge-deck/drafts`. Keep that directory private. A failed save can leave the latest edits only in memory and blocks sending. Demo drafts last only for the process. Using F3 still creates a temporary editor file.
+
+If the response is lost, the operation may have succeeded. Use `F6` in the delivery dialog to look for evidence on the server. If the original change has closed or the action is no longer available, check it directly on the forge. List checks inspect only the first 100 entries at most. A match can belong to an earlier action and an empty result proves nothing. Verify independently on the forge before discarding the local record. Automatic retries stay disabled.
 
 ## Inspect CI
 

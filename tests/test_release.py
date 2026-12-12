@@ -113,7 +113,7 @@ class ReleaseTest(unittest.TestCase):
     def test_extracted_binaries_and_smokes_run_outside_repository_with_temporary_home(self):
         scripts = self.root / "tests"
         scripts.mkdir()
-        for name in ["terminal_smoke.py", "provider_hosts.py"]:
+        for name in ["terminal_smoke.py", "provider_hosts.py", "recovery_pty.py"]:
             (scripts / name).write_text(
                 "import os,sys; from pathlib import Path\n"
                 "assert Path.cwd() != Path(__file__).resolve().parents[1]\n"
@@ -124,6 +124,7 @@ class ReleaseTest(unittest.TestCase):
         release.check(self.root, self.meta, self.target, self.package(), "v0.3.0", self.commit)
         self.assertTrue((scripts / "terminal_smoke.ok").is_file())
         self.assertTrue((scripts / "provider_hosts.ok").is_file())
+        self.assertTrue((scripts / "recovery_pty.ok").is_file())
         binary = self.meta["target_directory"] / self.target / "release/forge-deck"
         binary.write_text("#!/bin/sh\nprintf 'forge-deck 9.0.0\\n'\n")
         with self.assertRaises(ValueError):

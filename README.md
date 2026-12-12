@@ -23,9 +23,13 @@ Repositories · pull & merge requests · Actions & pipelines
 
 ![Side-by-side code review in the offline demo](docs/screenshots/tour/split.png)
 
-**0.4.0 development build.** The binary installation example still points to the published 0.3.0 release. To try the new features, build this branch with `cargo install --path . --locked` and start `forge-deck --demo --workspace --provider github`.
+**0.5.0 development build.** The binary installation example still points to the published 0.3.0 release. To try the new features, build this branch with `cargo install --path . --locked` and start `forge-deck --demo --workspace --provider github`.
 
-[User guide](docs/guide.md) · [Terminal recording](docs/screenshots/tour/demo.cast) · [Capabilities and checks](docs/releases/v0.4.0.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
+[User guide](docs/guide.md) · [Terminal recording](docs/screenshots/tour/demo.cast) · [Capabilities and checks](docs/releases/v0.5.0.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
+
+**Review in 0.5.** Open a change, press `d`, move a code line to the top and press `a`. Check the repository, position and HEAD before sending. Start live exploration with `--read-only`. Write operations have been tested with synthetic data. Live acceptance is pending.
+
+[Pick a line](docs/screenshots/tour/cursor.png) · [Preview a comment](docs/screenshots/tour/line-preview.png) · [Discussion](docs/screenshots/tour/conversation.png) · [Merge checks](docs/screenshots/tour/merge-preview.png)
 
 **Find a repository, review a change, and follow CI down to its job log — all from your terminal.**
 Forge Deck is a standalone Rust TUI for GitHub, GitHub Enterprise, GitLab.com, and self-managed GitLab. No local checkout required. Authentication stays with the `gh` and `glab` you already use.
@@ -197,6 +201,10 @@ Application labels are translated. Repository contents, comments, diffs, and log
 | `u` in a PR/MR | Review comments or discussions |
 | `v`, `{` / `}`, `K` / `J` | Split diff at 110+ columns, previous/next file, previous/next hunk |
 | `a` after `c` | Draft general comment, F2 check and preview, F4 publish |
+| `a` on diff or discussion | Annotate the top line or reply to its thread. In split mode `\|` switches sides of a replacement |
+| `A` / `M` in details | Approve or merge with an expected HEAD |
+| `X` / `C` on GitHub | Request changes or submit a comment-only review |
+| `F2` / `F3` / `F4` / `F6` | Preview / `$EDITOR` / confirm / reconcile a missing receipt |
 | `j` / `k`, `↑` / `↓`, `PgUp` / `PgDn` | Select a row or scroll |
 | `←` / `→` in text | Scroll horizontally |
 | `Tab` / `Shift+Tab` | Focus sidebar / content / preview |
@@ -217,7 +225,7 @@ Application labels are translated. Repository contents, comments, diffs, and log
 | `L` | Switch EN/RU |
 | `?` / `q` | Help / quit |
 
-In a text field, `q` types a letter. Esc closes the editor and keeps one draft in memory. Ctrl+D then F4 discards it. A draft blocks exit and server switching. It does not survive process loss.
+In the editor, `q` types a letter. Esc keeps your draft. Ctrl+D then F4 discards it. Live drafts are unencrypted, private local files scoped by account, object and action. Repeat the same action on the same object to resume. Demo drafts stay in memory. If delivery is unknown, press F6 and verify the result on the forge before discarding the draft.
 
 ## Features and limits
 
@@ -238,7 +246,7 @@ In a text field, `q` types a letter. Esc closes the editor and keeps one draft i
 
 **Responses are limited to 2 MiB.** Oversized JSON is rejected; truncated text is marked. Binary files and GitHub submodule/symlink entries are not previewed. GitLab may impose additional diff limits.
 
-**Current limits.** No instance administration, organization/group/user management, CI secret editing, inline posting, approvals, or PR/MR merging. IPv6 server addresses are unsupported. GitHub favorites resolve numeric repository IDs through the currently available, undocumented `repositories/{id}` route.
+**Current limits.** No instance administration, organization/group/user management, CI secret editing, automatic merging, issue editing or thread resolution. IPv6 server addresses are unsupported. GitHub favorites resolve numeric repository IDs through the currently available, undocumented `repositories/{id}` route.
 
 ## Credentials and local settings
 
