@@ -87,7 +87,7 @@ with file.open("a") as f:
 
 
 @contextmanager
-def session(binary, root, account=42, crash=False, demo=None):
+def session(binary, root, account=42, crash=False, demo=None, gitlab=False):
     (root / "account").write_text(str(account))
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
@@ -102,7 +102,7 @@ def session(binary, root, account=42, crash=False, demo=None):
                TERM="xterm-256color", LANG="C.UTF-8", GH_TOKEN="synthetic-only",
                TMPDIR=str(root), TMP=str(root), TEMP=str(root))
     process = subprocess.Popen(
-        [str(binary), "--provider", "github", "--host", "forge.example.org", "--lang", "en"]
+        [str(binary), "--provider", "gitlab" if gitlab else "github", "--host", "forge.example.org", "--lang", "en"]
         if not demo else [str(binary), "--demo", "--provider", demo[0], "--lang", demo[1]],
         stdin=slave, stdout=slave, stderr=slave, env=env, cwd=root, preexec_fn=setup,
     )
@@ -150,7 +150,7 @@ def session(binary, root, account=42, crash=False, demo=None):
                               render(output[before:])))
 
     try:
-        if not demo:
+        if not demo and not gitlab:
             step(b"", "sample-recovery")
             step(b"i", "Investigate-742")
             step(b"\r", "Details-742")
@@ -218,6 +218,64 @@ def check(binary, root):
     print("PTY recovery, editor, identity change, lost acknowledgement and reconciliation passed")
 
 
+
+GLAB = r'''#!/usr/bin/python3
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+assert sys.argv[1:5] == ["api", "--hostname", "forge.example.org", "--method"]
+method, path = sys.argv[5], sys.argv[-1].split("?")[0]
+project = dict(id=29, path_with_namespace="sample/gitlab-pty", name="gitlab-pty", archived=False)
+head = ("c" if (root / "push").exists() else "b") * 40
+refs = dict(base_sha="1"*40, start_sha="2"*40, head_sha=head)
+mr = dict(id=298, iid=8, project_id=29, title="Bounded-retries", description="Review-298",
+          sha=head, diff_refs=refs, state="opened", source_branch="fix", target_branch="main")
+base = "projects/29/merge_requests/8"
+if method == "POST":
+    with (root / "lab-posts").open("a") as log:
+        print(path, file=log)
+    assert path == base + "/discussions" and "--input" in sys.argv
+    data = json.load(sys.stdin)
+    assert head == "b"*40 and data["body"] == "Discuss-298"
+    assert data["position"] == dict(refs, old_path="old.rs", new_path="new.rs",
+                                    new_line=12, position_type="text")
+    result = dict(id="thread88", notes=[dict(data, id=28, author={"id":42})])
+else:
+    assert method == "GET"
+    result = {"user":dict(id=42, username="reviewer"), "projects":[project], "projects/29":project,
+              "merge_requests":[mr], "projects/29/merge_requests":[mr], base:mr,
+              base + "/diffs":[dict(old_path="old.rs", new_path="new.rs", renamed_file=True,
+                                    diff="@@ -11,0 +12 @@\n+bounded_retry()")]}[path]
+print(json.dumps(result))
+'''
+
+
+def changed_head(binary, root):
+    tool = root / "glab"
+    tool.write_text(GLAB)
+    tool.chmod(0o700)
+    pushed = root / "push"
+    for first in (True, False):
+        with session(binary, root, gitlab=True) as step:
+            step(b"", "gitlab-pty")
+            step(b"m", "Bounded-retries")
+            step(b"\r", "HEAD: bbbbb")
+            step(b"d", "bounded_retry")
+            step(b"jja", "account #42")
+            if first:
+                step(b"Discuss-298", "Discuss-298")
+            step(F2, "Confirm action?")
+            if first:
+                pushed.touch()
+                step(F4, "HEAD changed")
+                assert not (root / "lab-posts").exists()
+                pushed.unlink()
+            else:
+                step(F4, "Change applied")
+    assert (root / "lab-posts").read_text().splitlines() == ["projects/29/merge_requests/8/discussions"]
+    print("GitLab PTY rejected stale HEAD and restored the original inline draft")
+
+
 def review(binary, root, provider, language):
     ru = language == "ru"
     title = "Уточнить повторы" if ru else "Refine upstream"
@@ -258,6 +316,7 @@ if __name__ == "__main__":
     executable = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/forge-deck").resolve()
     with tempfile.TemporaryDirectory(prefix="forge-recovery-") as directory:
         check(executable, Path(directory))
+        changed_head(executable, Path(directory))
         for provider in ("github", "gitlab"):
             for language in ("en", "ru"):
                 review(executable, Path(directory), provider, language)
