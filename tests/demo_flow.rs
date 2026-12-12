@@ -260,3 +260,23 @@ fn native_inbox_releases_and_commit_history() {
         }
     }
 }
+
+#[test]
+fn workspace_scopes_recent_projects_and_intercepts_typing() {
+    use gitlab_deck::provider::Provider;
+    let mut app = App::new("gitlab.example.org".into(), true);
+    let mut api = Api::new(&app.state.host, true).unwrap();
+    let init = app.refresh();
+    settle(&mut app, &mut api, init);
+    press(&mut app, &mut api, KeyCode::Char('p'));
+    assert_eq!(app.state.recent[0].ci, Some((0, 1)));
+    press(&mut app, &mut api, KeyCode::Char('w'));
+    for ch in "gateway".chars() {
+        press(&mut app, &mut api, KeyCode::Char(ch));
+    }
+    press(&mut app, &mut api, KeyCode::Enter);
+    assert_eq!(app.state.context.view, View::Overview);
+    assert_eq!(app.state.project_id(), Some(101));
+    app.connect(Provider::Github, "github.example.org".into());
+    assert!(app.state.recent.is_empty());
+}

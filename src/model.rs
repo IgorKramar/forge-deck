@@ -188,6 +188,10 @@ pub enum InputPurpose {
 
 #[derive(Clone, Debug)]
 pub enum Popup {
+    Workspace {
+        query: String,
+        selected: usize,
+    },
     Help,
     Reader {
         title: String,
@@ -228,6 +232,8 @@ pub struct State {
     pub popup_scroll: u16,
     pub favorites: BTreeSet<u64>,
     pub tick: u64,
+    pub theme: crate::theme::Theme,
+    pub recent: Vec<crate::workspace::Visit>,
 }
 
 impl State {
@@ -254,6 +260,8 @@ impl State {
             popup_scroll: 0,
             favorites: BTreeSet::new(),
             tick: 0,
+            theme: Default::default(),
+            recent: Vec::new(),
         }
     }
     pub fn settings(&self) -> &'static [Setting] {

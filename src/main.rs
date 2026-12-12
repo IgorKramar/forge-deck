@@ -46,6 +46,10 @@ struct Args {
         help = "Disable remote changes, including CI actions and settings"
     )]
     read_only: bool,
+    #[arg(long, value_enum, help = "Color palette (T to cycle)")]
+    theme: Option<gitlab_deck::theme::Theme>,
+    #[arg(long, help = "Open the workspace switcher at startup")]
+    workspace: bool,
     #[arg(
         long,
         help = "Check the connection by reading the first project page, then exit"
@@ -276,6 +280,16 @@ fn main() {
         let mut app = App::new(host.clone(), args.demo);
         app.state.provider = provider;
         app.state.read_only = args.read_only;
+        app.state.theme = args.theme.unwrap_or_else(|| {
+            if std::env::var_os("NO_COLOR").is_some() {
+                gitlab_deck::theme::Theme::Mono
+            } else {
+                Default::default()
+            }
+        });
+        if args.workspace {
+            app.open_workspace();
+        }
         app.state.language = language;
         gitlab_deck::api::validate_host(&host)
             .map_err(|message| language.error_message(&message))?;

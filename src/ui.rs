@@ -41,6 +41,33 @@ fn panel(title: impl Into<Line<'static>>, active: bool) -> Block<'static> {
 }
 
 pub fn draw(frame: &mut Frame, state: &State) {
+    draw_base(frame, state);
+    use crate::theme::Theme;
+    if state.theme == Theme::Tokyo {
+        return;
+    }
+    let source = [
+        BG, SURFACE, BORDER, TEXT, SOFT, MUTED, BLUE, GREEN, CYAN, PURPLE, YELLOW, RED,
+    ];
+    let colors = state.theme.colors();
+    let remap = |c| {
+        source
+            .iter()
+            .position(|color| *color == c)
+            .map_or(c, |index| colors[index])
+    };
+    for cell in &mut frame.buffer_mut().content {
+        if matches!(state.theme, Theme::Terminal | Theme::Mono)
+            && matches!(cell.bg, SURFACE | YELLOW)
+        {
+            cell.modifier.insert(Modifier::REVERSED);
+        }
+        cell.fg = remap(cell.fg);
+        cell.bg = remap(cell.bg);
+    }
+}
+
+fn draw_base(frame: &mut Frame, state: &State) {
     let language = state.language;
     let area = frame.area();
     frame.render_widget(Block::default().style(fg(TEXT).bg(BG)), area);
@@ -104,7 +131,7 @@ fn header(frame: &mut Frame, area: Rect, state: &State) {
     ])
     .split(area);
     frame.render_widget(
-        Paragraph::new(Line::styled(" Forge Deck", bold(BLUE))),
+        Paragraph::new(Line::styled("[F] Forge Deck", bold(BLUE))),
         parts[0],
     );
     let context = state
@@ -244,22 +271,22 @@ fn sidebar(frame: &mut Frame, area: Rect, state: &State) {
     frame.render_widget(block, area);
     let labels = [
         if state.provider == Provider::Github {
-            language.text("  Repositories", "  Репозитории")
+            language.text("#  Repositories", "#  Репозитории")
         } else {
-            language.text("  Projects", "  Проекты")
+            language.text("#  Projects", "#  Проекты")
         },
         if state.provider == Provider::Github {
-            language.text("  Organizations", "  Организации")
+            language.text("/  Organizations", "/  Организации")
         } else {
-            language.text("  Groups", "  Группы")
+            language.text("/  Groups", "/  Группы")
         },
         if state.provider == Provider::Github {
-            language.text("  My PRs", "  Мои PR")
+            language.text("±  My PRs", "±  Мои PR")
         } else {
-            language.text("  All MRs", "  Все MR")
+            language.text("±  All MRs", "±  Все MR")
         },
-        language.text("  Favorites", "  Избранное"),
-        language.text("󰒓  Server", "󰒓  Сервер"),
+        language.text("*  Favorites", "*  Избранное"),
+        language.text("=  Server", "=  Сервер"),
     ];
     let mut lines = vec![
         Line::styled(language.text("WORKSPACE", "ПРОСТРАНСТВО"), fg(MUTED)),
@@ -328,9 +355,9 @@ fn list_view(frame: &mut Frame, area: Rect, state: &State) {
     ])
     .split(inner);
     let query = if state.context.query.is_empty() {
-        language.text("  / — search", "  / — поиск").into()
+        language.text("/  / — search", "/  / — поиск").into()
     } else {
-        format!("  {}", state.context.query)
+        format!("/  {}", state.context.query)
     };
     frame.render_widget(Paragraph::new(query).style(fg(MUTED)), sections[0]);
     if state.rows.is_empty() {
@@ -492,9 +519,9 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
         }
         View::Projects | View::Favorites => {
             let star = if state.favorites.contains(&number(row, "id")) {
-                " "
+                "* "
             } else {
-                " "
+                "· "
             };
             (
                 format!("{star}{}", string(row, "name")),
@@ -504,7 +531,7 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
             )
         }
         View::Groups => (
-            format!(" {}", string(row, "name")),
+            format!("/ {}", string(row, "name")),
             string(row, "full_path").to_owned(),
             string(row, "visibility").to_owned(),
             number(row, "id").to_string(),
@@ -569,9 +596,9 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
             format!(
                 "{} {}",
                 if string(row, "type") == "tree" {
-                    ""
+                    "/"
                 } else {
-                    "󰈙"
+                    "-"
                 },
                 string(row, "name")
             ),
@@ -584,7 +611,7 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
             string(row, "mode").into(),
         ),
         View::Branches => (
-            format!(" {}", string(row, "name")),
+            format!("~ {}", string(row, "name")),
             if row.get("default").and_then(Value::as_bool).unwrap_or(false) {
                 language.text("default branch", "основная ветка").into()
             } else {
@@ -595,7 +622,7 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
-                " protected".into()
+                "+ protected".into()
             } else {
                 language.text("unprotected", "обычная").into()
             },
@@ -611,11 +638,11 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
         ),
     };
     let label = match status.as_str() {
-        "success" | "passed" => format!(" {status}"),
-        "failed" => format!(" {status}"),
-        "running" => format!(" {status}"),
-        "manual" => format!(" {status}"),
-        "private" => " private".into(),
+        "success" | "passed" => format!("✓ {status}"),
+        "failed" => format!("! {status}"),
+        "running" => format!("o {status}"),
+        "manual" => format!("> {status}"),
+        "private" => "+ private".into(),
         _ => status.clone(),
     };
     let mut cells = vec![
@@ -687,9 +714,9 @@ fn overview(frame: &mut Frame, area: Rect, state: &State) {
     };
     let block = panel(
         if state.provider == Provider::Github {
-            language.text("  Repository overview ", "  Обзор репозитория ")
+            language.text(" # Repository overview ", " # Обзор репозитория ")
         } else {
-            language.text("  Project overview ", "  Обзор проекта ")
+            language.text(" # Project overview ", " # Обзор проекта ")
         },
         state.focus == Focus::Main,
     );
@@ -742,8 +769,8 @@ fn text_view(frame: &mut Frame, area: Rect, state: &State) {
         View::Trace => state.context.job.as_ref().map(|v| {
             crate::tr!(
                 language,
-                "  {} · job log #{} ",
-                "  {} · лог #{} ",
+                " > {} · job log #{} ",
+                " > {} · лог #{} ",
                 string(v, "name"),
                 number(v, "id")
             )
@@ -752,7 +779,7 @@ fn text_view(frame: &mut Frame, area: Rect, state: &State) {
             .context
             .file
             .as_ref()
-            .map(|v| format!(" 󰈙 {} ", string(v, "path"))),
+            .map(|v| format!(" - {} ", string(v, "path"))),
         View::MrDetails | View::MrDiff | View::MrNotes => state.context.mr.as_ref().map(|v| {
             format!(
                 " {}{} · {} ",
@@ -815,9 +842,9 @@ fn settings(frame: &mut Frame, area: Rect, state: &State) {
     let language = state.language;
     let block = panel(
         if state.provider == Provider::Github {
-            language.text(" 󰒓 Repository settings ", " 󰒓 Настройки репозитория ")
+            language.text(" = Repository settings ", " = Настройки репозитория ")
         } else {
-            language.text(" 󰒓 Project settings ", " 󰒓 Настройки проекта ")
+            language.text(" = Project settings ", " = Настройки проекта ")
         },
         state.focus == Focus::Main,
     );
@@ -878,8 +905,8 @@ fn settings(frame: &mut Frame, area: Rect, state: &State) {
 
 fn display_setting(value: &Value, language: Language) -> String {
     match value {
-        Value::Bool(true) => language.text("  enabled", "  включено").into(),
-        Value::Bool(false) => language.text("  disabled", "  выключено").into(),
+        Value::Bool(true) => language.text("[+]  enabled", "[+]  включено").into(),
+        Value::Bool(false) => language.text("[-]  disabled", "[-]  выключено").into(),
         _ => value_label(value),
     }
 }
@@ -1223,7 +1250,10 @@ fn footer(frame: &mut Frame, area: Rect, state: &State) {
         Paragraph::new(vec![
             Line::styled(contextual, fg(BLUE)),
             Line::styled(
-                language.text("Tab focus   1/2/3 browse   G forge   H host   L en/ru   ? help   q quit", "Tab фокус   1/2/3 обзор   G платформа   H сервер   L en/ru   ? помощь   q выход"),
+                language.text(
+                    "w workspace   Tab focus   G forge   H host   L en/ru   ? help   q quit",
+                    "w команды   Tab фокус   G платформа   H сервер   L en/ru   ? помощь   q выход",
+                ),
                 fg(MUTED),
             ),
         ]),
@@ -1234,7 +1264,7 @@ fn footer(frame: &mut Frame, area: Rect, state: &State) {
 fn status_line(frame: &mut Frame, area: Rect, state: &State) {
     let language = state.language;
     let line = if let Some(error) = &state.error {
-        Line::styled(format!(" {}", error.replace(['\n', '\r'], " ")), fg(RED))
+        Line::styled(format!("! {}", error.replace(['\n', '\r'], " ")), fg(RED))
     } else if !state.status.is_empty() {
         Line::styled(state.status.replace(['\n', '\r'], " "), fg(YELLOW))
     } else {
@@ -1260,8 +1290,9 @@ fn status_line(frame: &mut Frame, area: Rect, state: &State) {
 fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: &State) {
     let language = state.language;
     let (width, height) = match popup {
+        Popup::Workspace { .. } => (92, 28),
         Popup::Reader { .. } => (98, area.height.saturating_sub(4)),
-        Popup::Help => (90, 23),
+        Popup::Help => (90, 34),
         Popup::Input { .. } => (85, 10),
         Popup::Confirm { .. } => (90, 18),
     };
@@ -1272,6 +1303,10 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
     );
     frame.render_widget(Clear, popup_area);
     let title = match popup {
+        Popup::Workspace { .. } => language.text(
+            " Forge Deck  /  Workspace ",
+            " Forge Deck  /  Рабочее пространство ",
+        ),
         Popup::Reader { title, .. } => title.as_str(),
         Popup::Help => language.text(" ? Keybindings ", " ? Клавиши "),
         Popup::Input { title, .. } | Popup::Confirm { title, .. } => title.as_str(),
@@ -1280,6 +1315,80 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
     match popup {
+        Popup::Workspace { query, selected } => {
+            let sections = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Min(2),
+                Constraint::Length(2),
+            ])
+            .split(inner);
+            let prompt = if query.is_empty() {
+                language.text(
+                    "Find a command or recent project…",
+                    "Найти команду или недавний проект…",
+                )
+            } else {
+                query
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" /  ", bold(BLUE)),
+                    Span::styled(prompt, fg(TEXT)),
+                ])),
+                sections[0],
+            );
+            let entries = crate::workspace::commands(state, query);
+            if entries.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(language.text("No matches", "Совпадений нет")).style(fg(YELLOW)),
+                    sections[1],
+                );
+            } else {
+                let rows = entries.into_iter().map(|cmd| {
+                    Row::new(vec![
+                        Cell::from(cmd.key).style(bold(CYAN)),
+                        Cell::from(cmd.label),
+                        Cell::from(cmd.detail).style(fg(MUTED)),
+                    ])
+                });
+                let table = Table::new(
+                    rows,
+                    [
+                        Constraint::Length(3),
+                        Constraint::Percentage(45),
+                        Constraint::Fill(1),
+                    ],
+                )
+                .highlight_symbol("▏ ")
+                .row_highlight_style(bold(BLUE).bg(BG));
+                frame.render_stateful_widget(
+                    table,
+                    sections[1],
+                    &mut TableState::default().with_selected(Some(*selected)),
+                );
+            }
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::styled(
+                        format!(
+                            "{}  /  {}  ·  {}",
+                            state.provider.name(),
+                            state.host,
+                            state.theme.name()
+                        ),
+                        fg(MUTED),
+                    ),
+                    Line::styled(
+                        language.text(
+                            "↑ ↓ select   Enter open   Ctrl+U clear   Esc close",
+                            "↑ ↓ выбор   Enter открыть   Ctrl+U очистить   Esc закрыть",
+                        ),
+                        fg(CYAN),
+                    ),
+                ]),
+                sections[2],
+            );
+        }
         Popup::Reader { text, .. } => {
             let parts = Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).split(inner);
             frame.render_widget(
@@ -1298,6 +1407,22 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
         }
         Popup::Help => {
             let lines = [
+                language.text(
+                    "w / :            workspace and command search",
+                    "w / :            проекты и поиск команд",
+                ),
+                language.text(
+                    "F / 5            favorites / inbox",
+                    "F / 5            избранное / входящие",
+                ),
+                language.text(
+                    "h / t            commits / releases",
+                    "h / t            коммиты / релизы",
+                ),
+                language.text(
+                    "T                cycle color palette",
+                    "T                сменить палитру",
+                ),
                 language.text(
                     "j / k, ↑ / ↓     select an entry or scroll text",
                     "j / k, ↑ / ↓     выбор строки или прокрутка текста",

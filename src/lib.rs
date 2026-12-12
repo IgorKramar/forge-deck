@@ -7,4 +7,6 @@ pub(crate) mod github;
 pub mod i18n;
 pub mod model;
 pub mod provider;
+pub mod theme;
 pub mod ui;
+pub mod workspace;

@@ -408,6 +408,7 @@ impl App {
         }
         self.cancel();
         self.history.clear();
+        self.state.recent.clear();
         self.unknown_change = None;
         self.after_load = None;
         self.state.provider = provider;
@@ -1054,11 +1055,65 @@ impl App {
         Vec::new()
     }
 
+    pub fn open_workspace(&mut self) {
+        self.state.popup = Some(Popup::Workspace {
+            query: String::new(),
+            selected: 0,
+        });
+    }
+
     fn popup_key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let Some(popup) = self.state.popup.clone() else {
             return Vec::new();
         };
         match popup {
+            Popup::Workspace {
+                mut query,
+                mut selected,
+            } => {
+                use crate::workspace::{Action, commands};
+                match key.code {
+                    KeyCode::Esc => {
+                        self.state.popup = None;
+                        return vec![];
+                    }
+                    KeyCode::Down => {
+                        selected = (selected + 1)
+                            .min(commands(&self.state, &query).len().saturating_sub(1))
+                    }
+                    KeyCode::Up => selected = selected.saturating_sub(1),
+                    KeyCode::Backspace => {
+                        query.pop();
+                        selected = 0;
+                    }
+                    KeyCode::Enter => {
+                        if let Some(cmd) = commands(&self.state, &query).get(selected) {
+                            self.state.popup = None;
+                            return match cmd.action {
+                                Action::Key(c) => {
+                                    self.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+                                }
+                                Action::Open(i) => self.navigate(Context {
+                                    view: View::Overview,
+                                    project: Some(self.state.recent[i].project.clone()),
+                                    ..Context::default()
+                                }),
+                            };
+                        }
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        query.clear();
+                        selected = 0;
+                    }
+                    KeyCode::Char(c) if !c.is_control() && query.len() < 128 => {
+                        query.push(c);
+                        selected = 0;
+                    }
+                    _ => {}
+                }
+                self.state.popup = Some(Popup::Workspace { query, selected });
+                vec![]
+            }
             Popup::Help | Popup::Reader { .. } => {
                 match key.code {
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -1290,6 +1345,16 @@ impl App {
                 }
                 Vec::new()
             }
+            KeyCode::Char('T') => {
+                self.state.theme = self.state.theme.next();
+                self.state.status = self.state.theme.name().into();
+                Vec::new()
+            }
+            KeyCode::Char('w' | ':') => {
+                self.open_workspace();
+                Vec::new()
+            }
+            KeyCode::Char('F') => self.global(3),
             KeyCode::Char('5') => self.navigate(Context {
                 view: View::Feed(Feed::Inbox),
                 ..Context::default()
@@ -1400,6 +1465,14 @@ impl App {
 
     pub fn paste(&mut self, text: &str) {
         let settings = self.state.settings();
+        if let Some(Popup::Workspace { query, selected }) = &mut self.state.popup {
+            query.extend(
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .take(128usize.saturating_sub(query.chars().count())),
+            );
+            *selected = 0;
+        }
         if let Some(Popup::Input { value, purpose, .. }) = &mut self.state.popup {
             let description = matches!(purpose, InputPurpose::Setting(index) if settings[*index].key == "description");
             let room = 4096usize.saturating_sub(value.chars().count());
@@ -1468,6 +1541,7 @@ impl App {
                     });
                 } else {
                     self.state.error = None;
+                    crate::workspace::remember(&mut self.state);
                     self.state.status = self.after_load.take().unwrap_or_else(|| {
                         if self.state.context.view.is_text() {
                             self.state
