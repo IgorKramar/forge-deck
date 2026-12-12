@@ -78,7 +78,19 @@ fn line(frame: &mut Frame, area: Rect, row: &DiffRow, state: &State, query: &str
             Column::Unified => format!("{} {}", gutter(row.old, digits), gutter(row.new, digits)),
         };
         let offset = (numbers.len() as u16 + 2).min(area.width);
-        frame.render_widget(Line::styled(numbers, fg(MUTED)), area);
+        let selected = state.focus == Focus::Main
+            && state
+                .diff
+                .rows
+                .get(state.scroll as usize)
+                .is_some_and(|r| std::ptr::eq(row, r))
+            && (row.old.is_some() || row.new.is_some())
+            && !(matches!(side, Column::Old) && row.new.is_some());
+        if selected {
+            frame.render_widget(Line::styled(format!(">{numbers}"), bold(YELLOW)), area);
+        } else {
+            frame.render_widget(Line::styled(format!(" {numbers}"), fg(MUTED)), area);
+        }
         body.x += offset;
         body.width -= offset;
     }
@@ -189,5 +201,48 @@ pub(super) fn draw(frame: &mut Frame, mut area: Rect, state: &State) {
         if let Some(new) = row.new.map(|_| row).or(other) {
             line(frame, right, new, state, &query, Column::New);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use serde_json::json;
+
+    fn render(state: &State, width: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), state))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn cursor_marks_one_logical_target_across_side_switch_and_resize() {
+        let mut state = State::new("example.org".into(), true);
+        state.context.view = View::MrDiff;
+        state.rows = vec![
+            json!({"old_path":"file","new_path":"file","diff":"@@ -10,2 +30,2 @@\n-old\n+new\n same"}),
+        ];
+        state.text = state.diff.load(&state.rows, state.language, state.provider);
+        state.diff.split = true;
+        state.diff.terminal_width = 120;
+        state.scroll = 2;
+        let old = render(&state, 120);
+        assert!(old.contains("> 10 -old") && !old.contains("> 30"));
+        crate::diff::switch_side(&mut state);
+        let new = render(&state, 120);
+        assert!(new.contains("> 30 +new") && !new.contains("> 10"));
+        assert!(render(&state, 80).contains(">     30 +new"));
+        state.scroll = 4;
+        let context = render(&state, 120);
+        assert!(context.contains("> 31  same") && !context.contains("> 11"));
     }
 }

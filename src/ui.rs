@@ -1347,10 +1347,38 @@ fn footer(frame: &mut Frame, area: Rect, state: &State) {
             "e / Enter edit   j/k field   Esc back",
             "e / Enter изменить   j/k поле   Esc назад",
         ),
-        View::MrDiff => language.text(
-            "} / { files   J/K hunks   v split   / search   n/N matches   [ ] pages",
-            "} / { файлы   J/K блоки   v вид   / поиск   n/N совпадения   [ ] страницы",
+        View::MrDiff if !state.read_only => language.text(
+            "a annotate top   | side   { } files   J/K hunks   v split   / find   [ ]",
+            "a к строке   | сторона   { } файлы   J/K блоки   v вид   / поиск   [ ]",
         ),
+        View::MrDiff => language.text(
+            "{ } files   J/K hunks   v split   / find   [ ] pages",
+            "{ } файлы   J/K блоки   v вид   / поиск   [ ] страницы",
+        ),
+        View::ReviewComments if !state.read_only => language.text(
+            "a reply to top thread   j/k move   d diff   [ ] pages",
+            "a ответить в верхней ветке   j/k выбор   d дифф   [ ] страницы",
+        ),
+        View::MrDetails if !state.read_only && state.object["state"] == "opened" => {
+            match (state.provider, crate::comment::can_merge(state)) {
+                (Provider::Github, true) => language.text(
+                    "d diff  u threads  A approve  X changes  C review  M merge  c notes",
+                    "d дифф  u ветки  A одобрить  X правки  C отзыв  M слить  c беседа",
+                ),
+                (Provider::Github, false) => language.text(
+                    "d diff  u threads  A approve  X changes  C review  c notes",
+                    "d дифф  u ветки  A одобрить  X правки  C отзыв  c беседа",
+                ),
+                (_, true) => language.text(
+                    "d diff  u threads  A approve  M merge  c notes",
+                    "d дифф  u ветки  A одобрить  M слить  c беседа",
+                ),
+                _ => language.text(
+                    "d diff  u threads  A approve  c notes",
+                    "d дифф  u ветки  A одобрить  c беседа",
+                ),
+            }
+        }
         View::MergeRequests | View::MrDetails | View::MrNotes | View::ReviewComments => language
             .text(
                 "Enter details   d diff   c comments   u code review   / search",
@@ -1410,6 +1438,10 @@ fn status_line(frame: &mut Frame, area: Rect, state: &State) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
+pub fn confirmation_fits(s: &State, width: u16, height: u16) -> bool {
+    width >= 80 && height >= 24 && comment::fits(s, width, height)
+}
+
 fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: &State) {
     let language = state.language;
     let (width, height) = match popup {
@@ -1417,7 +1449,14 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
             92,
             (crate::workspace::commands(state, "").len() as u16 + 9).min(30),
         ),
-        Popup::Comment => (104, area.height.saturating_sub(2)),
+        Popup::Comment => (
+            104,
+            comment::height(
+                state,
+                area.width.saturating_sub(6).min(104),
+                area.height.saturating_sub(2),
+            ),
+        ),
         Popup::Reader { .. } => (98, area.height.saturating_sub(4)),
         Popup::Help => (90, 34),
         Popup::Input { .. } => (85, 10),
@@ -1430,7 +1469,7 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
     );
     frame.render_widget(Clear, popup_area);
     let title = match popup {
-        Popup::Comment => language.text(" Comment ", " Комментарий "),
+        Popup::Comment => language.text(" Review / comment ", " Ревью / комментарий "),
         Popup::Workspace { .. } => language.text(
             " Forge Deck  /  Workspace ",
             " Forge Deck  /  Рабочее пространство ",
@@ -1593,8 +1632,16 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
                     "4 / i            мои задачи / задачи проекта",
                 ),
                 language.text(
-                    "a in comments    write · F2 preview · F4 publish",
-                    "a в обсуждении   написать · F2 просмотр · F4 отправить",
+                    "a in diff / thread   comment / reply · | switch side",
+                    "a в диффе / ветке    написать / ответить · | сменить сторону",
+                ),
+                language.text(
+                    "F2 preview  F3 editor  F4 confirm  F6 check uncertain result",
+                    "F2 просмотр  F3 редактор  F4 подтвердить  F6 сверить результат",
+                ),
+                language.text(
+                    "A approve   M merge   GitHub only: X changes, C comment review",
+                    "A одобрить   M слить   В GitHub X запросить правки, C отзыв",
                 ),
                 language.text(
                     "c in an issue    read comments",

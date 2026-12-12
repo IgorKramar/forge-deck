@@ -1,10 +1,10 @@
 //! One logical line per search result, with byte offsets for viewport-only rendering.
 use crate::{
     i18n::Language,
-    model::{Focus, State, string},
+    model::{Focus, State, View, string},
     provider::Provider,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -53,6 +53,13 @@ struct Range {
 impl Range {
     fn parse(value: &str) -> Option<Self> {
         let (start, count) = value.split_once(',').unwrap_or((value, "1"));
+
+        if ![start, count]
+            .iter()
+            .all(|n| n.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return None;
+        }
         let line: u32 = start.parse().ok()?;
         let left: u32 = count.parse().ok()?;
         line.checked_add(left)?;
@@ -67,7 +74,10 @@ impl Range {
 }
 
 fn hunk(header: &str) -> Option<(Range, Range)> {
-    let (ranges, _) = header.strip_prefix("@@ -")?.split_once(" @@")?;
+    let (ranges, suffix) = header.strip_prefix("@@ -")?.split_once(" @@")?;
+    if !suffix.is_empty() && !suffix.starts_with(' ') {
+        return None;
+    }
     let (old, new) = ranges.split_once(" +")?;
     Some((Range::parse(old)?, Range::parse(new)?))
 }
@@ -167,6 +177,7 @@ impl Diff {
     fn patch(&mut self, text: &mut String, patch: &str, language: Language, rust: bool) {
         let mut ranges: Option<(Range, Range)> = None;
         let mut incomplete = false;
+        let mut previous_end = (0_u64, 0_u64);
         let mut deletions = 0..0;
         for line in patch.lines() {
             if self.rows.len() >= u16::MAX as usize {
@@ -176,6 +187,14 @@ impl Diff {
             if line.starts_with("@@") {
                 incomplete |= ranges.is_some_and(|(a, b)| a.left != 0 || b.left != 0);
                 ranges = hunk(line);
+                // A zero-count range identifies the line *before* an insertion.
+                // Compare half-open intervals on each side so a zero-length
+                // hunk cannot hide duplicate or out-of-order source numbers.
+                if let Some((a, b)) = ranges {
+                    let start = |r: Range| u64::from(r.line) + u64::from(r.left == 0);
+                    incomplete |= start(a) < previous_end.0 || start(b) < previous_end.1;
+                    previous_end = (start(a) + u64::from(a.left), start(b) + u64::from(b.left));
+                }
                 incomplete |= ranges.is_none();
                 self.push(text, Kind::Hunk, line);
                 deletions = 0..0;
@@ -184,7 +203,12 @@ impl Diff {
             let index = self.rows.len();
             let row = self.push(text, Kind::Code, line);
             row.rust = rust;
-            if line.starts_with("\\ ") {
+            if line == "\\ No newline at end of file" {
+                incomplete |= index == 0
+                    || !self
+                        .rows
+                        .get(index - 1)
+                        .is_some_and(|r| r.old.is_some() || r.new.is_some());
                 deletions = 0..0;
                 continue;
             }
@@ -296,6 +320,73 @@ impl Diff {
     }
 }
 
+// Split rendering folds pairs visually. The cursor stays on one logical
+// line so the chosen side survives resizing, toggling views and search.
+pub(crate) fn switch_side(state: &mut State) {
+    if state.context.view == View::MrDiff
+        && state.diff.split_at(state.diff.terminal_width, state.focus)
+        && let Some(partner) = state
+            .diff
+            .rows
+            .get(state.scroll as usize)
+            .and_then(|row| row.partner)
+    {
+        state.scroll = partner;
+    }
+}
+
+pub(crate) fn anchor(state: &State) -> Option<Value> {
+    if state.context.view != View::MrDiff
+        || state.focus != Focus::Main
+        || state.loading
+        || state.error.is_some()
+    {
+        return None;
+    }
+    let diff = &state.diff;
+    let row = diff.rows.get(state.scroll as usize)?;
+    if row.kind != Kind::Code || (row.old.is_none() && row.new.is_none()) {
+        return None;
+    }
+    let index = diff.file_at(state.scroll);
+    let start = usize::from(*diff.files.get(index)?);
+    let end = diff
+        .files
+        .get(index + 1)
+        .map_or(diff.rows.len(), |n| usize::from(*n));
+    if (diff.clipped && end == diff.rows.len())
+        || diff.rows[start..end]
+            .iter()
+            .any(|r| r.kind == Kind::Warning)
+    {
+        return None;
+    }
+
+    let file = state.rows.get(index)?;
+    if file["_unsafe_binding"] == true {
+        return None;
+    }
+    let old = file["old_path"].as_str()?;
+    let new = file["new_path"].as_str()?;
+    // Use the raw paths from the response, never the escaped title text.
+    if [old, new]
+        .iter()
+        .any(|p| p.is_empty() || p.chars().any(char::is_control))
+        || state
+            .rows
+            .iter()
+            .enumerate()
+            .any(|(i, f)| i != index && f["new_path"] == new)
+        || (file["status"] == "renamed" && old == new)
+        || (file["renamed_file"] == true && old == new)
+        || ((file["new_file"] == true || file["status"] == "added") && row.old.is_some())
+        || ((file["deleted_file"] == true || file["status"] == "removed") && row.new.is_some())
+    {
+        return None;
+    }
+    Some(json!({"old_path":old, "new_path":new, "old_line":row.old, "new_line":row.new}))
+}
+
 pub(crate) fn jump(state: &mut State, key: char) {
     let kind = if matches!(key, '{' | '}') {
         Kind::File
@@ -370,6 +461,83 @@ mod tests {
                 assert_eq!(seen, (1..=(removed + added) as u16).collect::<Vec<_>>());
                 assert_eq!(diff.scroll(position, 1, Focus::Main), position);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    fn fixture(files: Vec<Value>) -> State {
+        let mut state = State::new("example.org".into(), true);
+        state.context.view = View::MrDiff;
+        state.text = state.diff.load(&files, state.language, state.provider);
+        state.rows = files;
+        state
+    }
+
+    #[test]
+    fn anchor_keeps_the_logical_side_and_original_file_name() {
+        let mut state = fixture(vec![
+            json!({"old_path":"huge","new_path":"huge","too_large":true}),
+            json!({"old_path":"old\\name.rs","new_path":"新.rs","renamed_file":true,
+                "diff":"@@ -10,2 +30,2 @@ fn x()\n-old\n+new\n same"}),
+        ]);
+        state.diff.split = true;
+        state.diff.terminal_width = 120;
+        state.scroll = 3;
+        assert_eq!(anchor(&state), None);
+        state.scroll += 1;
+        let old =
+            json!({"old_path":"old\\name.rs","new_path":"新.rs","old_line":10,"new_line":null});
+        assert_eq!(anchor(&state), Some(old.clone()));
+        switch_side(&mut state);
+        let new =
+            json!({"old_path":"old\\name.rs","new_path":"新.rs","old_line":null,"new_line":30});
+        assert_eq!(anchor(&state), Some(new.clone()));
+        state.diff.terminal_width = 80;
+        switch_side(&mut state);
+        assert_eq!(anchor(&state), Some(new));
+        state.diff.terminal_width = 120;
+        switch_side(&mut state);
+        assert_eq!(anchor(&state), Some(old));
+        state.scroll = state.diff.scroll(state.scroll, 1, Focus::Main);
+        assert_eq!(
+            anchor(&state),
+            Some(json!({"old_path":"old\\name.rs","new_path":"新.rs","old_line":11,"new_line":31}))
+        );
+        state.loading = true;
+        assert!(anchor(&state).is_none());
+        state.loading = false;
+        state.focus = Focus::Sidebar;
+        assert!(anchor(&state).is_none());
+    }
+
+    #[test]
+    fn never_comment_on_ambiguous_positions() {
+        for patch in [
+            "@@ -10,2 +10,2 @@\n only",
+            "@@ -1 +1 @@\n one\n@@ -1 +1 @@\n two",
+            "@@ -1 +1 @@\n one\n\\ not a newline marker",
+            "@@ -+1 +2 @@\n test",
+            "@@ -5 +5 @@\n line\n@@ -1,0 +6 @@\n+bad\n@@ -5 +7 @@\n line",
+            "@@ -1 +1 @@@\n one",
+        ] {
+            let mut state = fixture(vec![json!({"old_path":"x","new_path":"x","diff":patch})]);
+            state.scroll = 2;
+            assert_eq!(anchor(&state), None, "{patch}");
+        }
+        let file = json!({"old_path":"x","new_path":"x","diff":"@@ -1 +1 @@\n y"});
+        for files in [
+            vec![file.clone(), file.clone()],
+            vec![json!({"old_path":"x","new_path":"x","diff":file["diff"],"collapsed":true})],
+            vec![json!({"new_path":"x","diff":file["diff"]})],
+            vec![json!({"new_path":"x","old_path":"a\nb","diff":file["diff"]})],
+        ] {
+            let mut state = fixture(files);
+            state.scroll = 2;
+            assert_eq!(anchor(&state), None);
         }
     }
 }

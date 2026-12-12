@@ -99,6 +99,15 @@ impl Api {
         if cancel.load(Ordering::Relaxed) {
             return Err(error("Запрос отменён", false));
         }
+        if let Request::Review(check) = request {
+            return check.run(
+                self.provider,
+                &self.host.clone(),
+                self.demo.is_some() || self.github_demo.is_some(),
+                self.language,
+                |req| self.execute_inner(req, cancel),
+            );
+        }
         if let Some(demo) = &mut self.demo {
             return self
                 .replies
@@ -164,6 +173,7 @@ impl Api {
             request
         };
         let response = match request {
+            Request::Review(_) => unreachable!(),
             Request::Json {
                 endpoint,
                 method,
@@ -428,7 +438,9 @@ impl Api {
             if let Some(status) = status.filter(|_| stdout_done && stderr_done && stdin.is_none()) {
                 running.armed = false;
                 if !status.success() {
-                    return Err(classify_error(&captured.stderr.bytes, mutation));
+                    let mut failure = classify_error(&captured.stderr.bytes, mutation);
+                    failure.uncertain |= mutation && captured.stderr.truncated;
+                    return Err(failure);
                 }
                 return Ok(captured);
             }
@@ -623,7 +635,26 @@ fn classify_error(stderr: &[u8], mutation: bool) -> ApiError {
     let code = [400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504]
         .into_iter()
         .find(|c| status(&c.to_string()));
+    // CLI diagnostics may combine an HTTP status, server text and auth hints.
+    // Only one unambiguous rejection can clear a write-ahead record.
+    let statuses = message
+        .replace("status code: ", "http ")
+        .split("http ")
+        .skip(1)
+        .map(|part| {
+            part.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse::<u16>()
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    let rejected = matches!(
+        statuses.as_slice(),
+        [Some(400 | 401 | 403 | 404 | 409 | 422 | 429)]
+    );
     ApiError {
+        uncertain: mutation && !rejected,
         http_status: if code == Some(403) && message.contains("rate limit") {
             Some(429)
         } else {
@@ -749,7 +780,34 @@ fn clean_json(value: &mut Value) {
     match value {
         Value::String(text) => *text = terminal_text(text, false),
         Value::Array(values) => values.iter_mut().for_each(clean_json),
-        Value::Object(values) => values.values_mut().for_each(clean_json),
+        Value::Object(values) => {
+            let mut changed = false;
+            for (key, value) in values.iter_mut() {
+                if matches!(
+                    key.as_str(),
+                    "old_path"
+                        | "new_path"
+                        | "diff"
+                        | "source_branch"
+                        | "target_branch"
+                        | "id"
+                        | "sha"
+                        | "head_sha"
+                        | "base_sha"
+                        | "start_sha"
+                ) && let Value::String(text) = value
+                {
+                    let cleaned = terminal_text(text, false);
+                    changed |= cleaned != *text;
+                    *text = cleaned;
+                } else {
+                    clean_json(value);
+                }
+            }
+            if changed {
+                values.insert("_unsafe_binding".into(), Value::Bool(true));
+            }
+        }
         _ => (),
     }
 }
@@ -1024,6 +1082,15 @@ print(json.dumps({'id':123,'body':data['body']}))
             assert_eq!(error.http_status, Some(code));
             assert_eq!(error.uncertain, code >= 500);
             assert!(!error.message.contains("PRIVATE"));
+        }
+        for message in [
+            "HTTP 502 auth login",
+            "HTTP 404 HTTP 503",
+            "HTTP 4010",
+            "404 not found",
+            "HTTP 501 · HTTP 409",
+        ] {
+            assert!(classify_error(message.as_bytes(), true).uncertain);
         }
         assert_eq!(sanitize_text("ab\u{202e}cd\u{2069}"), "abcd");
     }

@@ -1,4 +1,5 @@
 use crate::feed::Feed;
+use crate::review_action::Action as Decision;
 use crate::{issues, model::*, provider::Provider};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
@@ -1394,14 +1395,50 @@ impl App {
         match key.code {
             KeyCode::Char('q') if crate::comment::guard_exit(&mut self.state) => Vec::new(),
             KeyCode::Char('q') => vec![Effect::Exit],
-            KeyCode::Char('a')
-                if matches!(self.state.context.view, View::MrNotes | View::IssueComments) =>
+            KeyCode::Char('|') if self.state.context.view == View::MrDiff => {
+                crate::diff::switch_side(&mut self.state);
+                Vec::new()
+            }
+            KeyCode::Char(k)
+                if match self.state.context.view {
+                    View::IssueComments | View::MrNotes | View::MrDiff | View::ReviewComments => {
+                        k == 'a'
+                    }
+                    View::MrDetails => matches!(k, 'A' | 'C' | 'X' | 'M'),
+                    _ => false,
+                } =>
             {
                 if self.state.read_only {
                     return self.write_disabled();
                 }
-                crate::comment::open(&mut self.state);
-                Vec::new()
+                let v = self.state.context.view;
+                if self.state.loading || (v == View::MrDetails && !self.state.object.is_object()) {
+                    return vec![];
+                }
+                let decision = match (v, k) {
+                    (View::MrDiff, _) => crate::diff::anchor(&self.state).map(Decision::Inline),
+                    (View::ReviewComments, _) => {
+                        crate::review::reply(&self.state).map(Decision::Reply)
+                    }
+                    (_, 'A') => Some(Decision::Approve),
+                    (_, 'M') if crate::comment::can_merge(&self.state) => Some(Decision::Merge),
+                    (_, 'C') if self.state.provider == Provider::Github => Some(Decision::Comment),
+                    (_, 'X') if self.state.provider == Provider::Github => Some(Decision::Changes),
+                    _ => None,
+                };
+                if decision.is_none() && !matches!(v, View::MrNotes | View::IssueComments) {
+                    self.state.status = self
+                        .state
+                        .language
+                        .text(
+                            "Action unavailable · select a valid line or refresh",
+                            "Действие недоступно · выберите строку или обновите данные",
+                        )
+                        .into();
+                    return vec![];
+                }
+                crate::comment::open(&mut self.state, decision)
+                    .map_or_else(Vec::new, |r| self.fetch(r))
             }
             KeyCode::Char('G') => vec![Effect::SwitchProvider],
             KeyCode::Char('L') => {
@@ -1641,11 +1678,24 @@ impl App {
         }
     }
 
+    pub fn can_edit_externally(&self) -> bool {
+        matches!(self.state.popup, Some(Popup::Comment))
+            && self.state.draft.as_ref().is_some_and(|d| d.editable())
+    }
+
+    pub fn external_editor(&mut self) {
+        if self.can_edit_externally()
+            && let Some(d) = self.state.draft.as_mut()
+        {
+            d.external(self.state.language);
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         if matches!(self.state.popup, Some(Popup::Comment))
             && let Some(draft) = &mut self.state.draft
         {
-            draft.insert(text, self.state.language);
+            draft.paste(text, self.state.language);
             return;
         }
         let settings = self.state.settings();

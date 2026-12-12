@@ -300,7 +300,7 @@ impl GitHubDemo {
                 body,
             } => (endpoint.as_str(), *method, body.as_ref(), false),
             Request::Text { endpoint } => (endpoint.as_str(), Method::Get, None, true),
-            Request::Projects(_) => unreachable!(),
+            Request::Projects(_) | Request::Review(_) => unreachable!(),
         };
         let (path, query) = endpoint.split_once('?').unwrap_or((endpoint, ""));
         let parts: Vec<_> = path.split('/').collect();
@@ -320,7 +320,7 @@ impl GitHubDemo {
                         .collect();
                     Value::Array(page(rows, query))
                 }
-                ["user"] => json!({"login":"demo"}),
+                ["user"] => json!({"id":88,"login":"demo"}),
                 ["user", "repos"] => Value::Array(page(self.repositories.clone(), query)),
                 ["user", "orgs"] => Value::Array(page(
                     vec![
@@ -545,7 +545,7 @@ impl GitHubDemo {
             .find(|repo| repo["name"] == repository)
             .cloned()
             .unwrap_or(Value::Null);
-        json!({"id":501,"number":42,"title":self.language.text("Refine upstream retries","Уточнить повторы запросов к upstream"),"body":self.language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy","Ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"open","draft":false,"requested_reviewers":[{"login":"alex"}],"mergeable":true,"head":{"sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321","ref":"feat/retry-budget"},"base":{"ref":"main","repo":repo},"user":{"login":"demo"},"labels":[{"name":"backend"},{"name":"review"}],"html_url":format!("https://github.com/demo/{repository}/pull/42"),"repository_url":format!("https://api.github.com/repos/demo/{repository}"),"created_at":"2026-10-28T01:30:00Z","updated_at":"2026-10-28T02:30:00Z"})
+        json!({"id":501,"number":42,"title":self.language.text("Refine upstream retries","Уточнить повторы запросов к upstream"),"body":self.language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy","Ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"open","draft":false,"requested_reviewers":[{"login":"alex"}],"mergeable":true,"head":{"sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321","ref":"feat/retry-budget"},"base":{"sha":"1111111111111111111111111111111111111111","ref":"main","repo":repo},"user":{"id":17,"login":"demo"},"labels":[{"name":"backend"},{"name":"review"}],"html_url":format!("https://github.com/demo/{repository}/pull/42"),"repository_url":format!("https://api.github.com/repos/demo/{repository}"),"created_at":"2026-10-28T01:30:00Z","updated_at":"2026-10-28T02:30:00Z"})
     }
 }
 fn page(mut values: Vec<Value>, query: &str) -> Vec<Value> {

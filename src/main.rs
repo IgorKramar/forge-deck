@@ -256,10 +256,37 @@ fn run(app: &mut App, preferences: &mut Preferences) -> io::Result<()> {
                                 gitlab_deck::model::Popup::Confirm { .. }
                                     | gitlab_deck::model::Popup::Comment
                             )
-                        ) && !terminal
-                            .size()
-                            .is_ok_and(|size| size.width >= 80 && size.height >= 24) =>
+                        ) && !terminal.size().is_ok_and(|size| {
+                            ui::confirmation_fits(&app.state, size.width, size.height)
+                        }) =>
                     {
+                        Vec::new()
+                    }
+                    Event::Key(key)
+                        if key.code == event::KeyCode::F(3)
+                            && key.kind == KeyEventKind::Press
+                            && app.can_edit_externally() =>
+                    {
+                        use crossterm::terminal::*;
+                        execute!(
+                            io::stdout(),
+                            DisableBracketedPaste,
+                            LeaveAlternateScreen,
+                            crossterm::cursor::Show
+                        )?;
+                        disable_raw_mode()?;
+                        app.external_editor();
+                        enable_raw_mode()?;
+                        execute!(
+                            io::stdout(),
+                            EnterAlternateScreen,
+                            EnableBracketedPaste,
+                            crossterm::cursor::Hide
+                        )?;
+                        execute!(io::stdout(), Clear(ClearType::All))?;
+                        // Both viewport buffers start empty without a cursor query.
+                        terminal.swap_buffers();
+                        terminal.swap_buffers();
                         Vec::new()
                     }
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),

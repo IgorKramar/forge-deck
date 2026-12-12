@@ -72,7 +72,7 @@ impl Demo {
             json!({"id":2,"name":"Products","path":"products","full_path":"products","description":language.text("Product teams", "Продуктовые команды"),"visibility":"private","web_url":"https://gitlab.example.org/groups/products"}),
         ];
         let mrs = vec![
-            json!({"id":501,"iid":42,"project_id":101,"title":language.text("Refine upstream retries", "Уточнить повторы запросов к upstream"),"description":language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy", "Добавлен ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"opened","source_branch":"feat/retry-budget","target_branch":"main","draft":false,"merge_status":"can_be_merged","sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321","reviewers":[{"username":"alex"}],"detailed_merge_status":"mergeable","author":{"name":"Igor Kramar","username":"ikramar"},"labels":["backend","review"],"created_at":"2026-10-27T08:10:00Z","updated_at":"2026-10-27T09:40:00Z","web_url":"https://gitlab.example.org/platform/core/api-gateway/-/merge_requests/42","changes_count":"2","head_pipeline":{"id":1842,"status":"success","ref":"feat/retry-budget"}}),
+            json!({"id":501,"iid":42,"project_id":101,"title":language.text("Refine upstream retries", "Уточнить повторы запросов к upstream"),"description":language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy", "Добавлен ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"opened","source_branch":"feat/retry-budget","target_branch":"main","draft":false,"merge_status":"can_be_merged","user":{"can_merge":true},"has_conflicts":false,"diff_refs":{"base_sha":README,"start_sha":CARGO,"head_sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321"},"sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321","reviewers":[{"username":"alex"}],"detailed_merge_status":"mergeable","author":{"name":"Igor Kramar","username":"ikramar"},"labels":["backend","review"],"created_at":"2026-10-27T08:10:00Z","updated_at":"2026-10-27T09:40:00Z","web_url":"https://gitlab.example.org/platform/core/api-gateway/-/merge_requests/42","changes_count":"2","squash":false,"head_pipeline":{"id":1842,"sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321","status":"success","ref":"feat/retry-budget"}}),
             json!({"id":502,"iid":7,"project_id":102,"title":language.text("Add a service status page", "Добавить страницу состояния сервисов"),"description":language.text("Services, current status, and recent check history.", "Список сервисов, состояния и история последних проверок."),"state":"opened","source_branch":"feat/status-page","target_branch":"main","draft":true,"merge_status":"unchecked","author":{"name":"Alex","username":"alex"},"labels":["frontend"],"created_at":"2026-10-27T07:20:00Z","updated_at":"2026-10-27T09:30:00Z","web_url":"https://gitlab.example.org/products/console/web-console/-/merge_requests/7","head_pipeline":{"id":1843,"status":"running","ref":"feat/status-page"}}),
         ];
         let pipelines = vec![
@@ -106,6 +106,7 @@ impl Demo {
 
     pub(crate) fn execute(&mut self, request: &Request) -> Result<Response, ApiError> {
         match request {
+            Request::Review(_) => unreachable!(),
             Request::Projects(ids) => ids
                 .iter()
                 .map(|id| self.project(*id).cloned())
@@ -138,6 +139,9 @@ impl Demo {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         let params = params(query)?;
         if method == Method::Get && !text {
+            if parts == ["user"] {
+                return Ok(Response::Json(json!({"id":88,"username":"demo"})));
+            }
             if parts == ["todos"] {
                 return Ok(Response::Json(crate::feed::demo(
                     Feed::Inbox,
@@ -312,9 +316,12 @@ impl Demo {
                     .ok_or_else(not_found)?;
                 match *tail {
                     [] => Ok(Response::Json(mr)),
+                    ["approvals"] => Ok(Response::Json(
+                        json!({"id":mr["id"],"user_can_approve":true,"user_has_approved":false,"approved_by":[]}),
+                    )),
                     ["discussions"] => list(
                         vec![
-                            json!({"id":"review1","notes":[{"id":603,"body":self.content_language.text("Should this be configurable per peer?","Можно задать тайм-аут отдельно для каждого узла?"),"position":{"new_path":"src/lib.rs","new_line":13,"head_sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321"},"author":{"name":"Alex"},"resolvable":true,"resolved":false,"created_at":"2026-10-27T09:30:00Z"}]}),
+                            json!({"id":"ab1234","individual_note":false,"notes":[{"id":603,"body":self.content_language.text("Should this be configurable per peer?","Можно задать тайм-аут отдельно для каждого узла?"),"position":{"new_path":"src/lib.rs","new_line":13,"head_sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321"},"author":{"name":"Alex"},"resolvable":true,"resolved":false,"created_at":"2026-10-27T09:30:00Z"}]}),
                         ],
                         &params,
                     ),

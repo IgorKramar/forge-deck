@@ -138,6 +138,7 @@ pub enum Request {
         endpoint: String,
     },
     Projects(Vec<u64>),
+    Review(Box<crate::comment::Check>),
 }
 
 impl Request {
@@ -168,6 +169,9 @@ impl Request {
         }
     }
     pub fn is_mutation(&self) -> bool {
+        if let Self::Review(check) = self {
+            return check.is_write();
+        }
         matches!(
             self,
             Self::Json {

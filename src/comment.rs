@@ -1,11 +1,19 @@
-//! One volatile draft. Its destination is immutable across navigation and retries.
+//! One active editor. Disk records stay scoped to the viewer and destination.
+mod guard;
+mod recovery;
+use crate::{
+    i18n::Language,
+    review_action::{self, Action},
+};
 use crate::{
     model::{ApiError, Method, Popup, Request, Response, State, View, number, string},
     provider::Provider,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+pub use guard::Check;
 use serde_json::{Value, json};
 use std::fmt;
+use std::rc::Rc;
 
 const LIMIT: usize = 32 * 1024;
 
@@ -20,15 +28,19 @@ struct Target {
     iid: u64,
     issue: bool,
     demo: bool,
+    project_id: Option<u64>,
+    action: Option<Action>,
+    revision: Value,
+    branches: Value,
 }
 impl Target {
-    fn new(state: &State) -> Option<Self> {
+    fn new(state: &State, action: Option<Action>) -> Option<Self> {
         let c = &state.context;
         let repo = c.project.as_ref()?;
         let issue = c.view == View::IssueComments;
         let (iid, id) = match c.view {
             View::IssueComments => (c.issue?, c.issue_id?),
-            View::MrNotes => {
+            View::MrNotes | View::MrDetails | View::MrDiff | View::ReviewComments => {
                 let mr = c.mr.as_ref()?;
                 (number(mr, "iid"), number(mr, "id"))
             }
@@ -71,7 +83,20 @@ impl Target {
         {
             return None;
         }
+        let mr = c.mr.as_ref().unwrap_or(&Value::Null);
+        let (revision, branches) = if action.is_some() {
+            (
+                review_action::revision(state.provider, mr)?,
+                json!([mr["source_branch"], mr["target_branch"]]),
+            )
+        } else {
+            (Value::Null, Value::Null)
+        };
         Some(Self {
+            project_id: state.project_id().filter(|n| *n > 0),
+            action,
+            revision,
+            branches,
             provider: state.provider,
             host: state.host.clone(),
             project,
@@ -105,6 +130,8 @@ impl Target {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Mode {
     Edit,
+    Identify,
+    Reconciling,
     Checking,
     Preview,
     Sending,
@@ -120,6 +147,12 @@ pub(crate) struct Draft {
     pub message: String,
     uncertain: bool,
     checked: Option<std::time::Instant>,
+    actor: u64,
+    store: Option<Rc<crate::draft_io::Store>>,
+    preview: Value,
+    saved: bool,
+    stale: bool,
+    original: Option<Value>,
 }
 impl fmt::Debug for Draft {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -140,14 +173,82 @@ impl Draft {
         } else {
             "MR !"
         };
-        format!(
-            "{} · {}{}\n{}\n{}",
+        let mut label = format!(
+            "{} · {}{} · {}\n{}",
             t.provider.name(),
             kind,
             t.iid,
             t.host,
             t.project
-        )
+        );
+        if self.actor > 0 {
+            label.push_str(&format!(
+                " · {} #{}",
+                lang.text("account", "аккаунт"),
+                self.actor
+            ));
+        }
+        if let Some(original) = &self.original {
+            label.push_str(&format!(
+                "\n{} {}",
+                lang.text("Previous binding", "Прежняя позиция"),
+                original
+            ));
+            return label;
+        }
+        if let Some(action) = &t.action {
+            label.push_str(&format!(
+                "\n{} · {} → {}\nHEAD {}",
+                action_name(action, t.provider, lang),
+                t.branches[0].as_str().unwrap_or("?"),
+                t.branches[1].as_str().unwrap_or("?"),
+                string(&t.revision, "head_sha")
+            ));
+            match action {
+                Action::Inline(a) => {
+                    let old = string(a, "old_path");
+                    let new = string(a, "new_path");
+                    label.push('\n');
+                    if old != new {
+                        label.push_str(&format!("{old} → "));
+                    }
+                    label.push_str(new);
+                    if let Some(n) = a["old_line"].as_u64() {
+                        label.push_str(&format!("  −{n}"))
+                    }
+                    if let Some(n) = a["new_line"].as_u64() {
+                        label.push_str(&format!("  +{n}"))
+                    }
+                }
+                Action::Reply(a) => label.push_str(&format!(
+                    " · #{}",
+                    a["id"]
+                        .as_str()
+                        .map_or_else(|| a["id"].to_string(), str::to_owned)
+                )),
+                Action::Merge => {
+                    if let Some(method) = self.preview["merge_method"].as_str() {
+                        label.push_str(&format!(
+                            "\n{} · squash {}",
+                            method,
+                            self.preview["squash"].as_bool().map_or("?", |v| if v {
+                                lang.text("yes", "да")
+                            } else {
+                                lang.text("no", "нет")
+                            })
+                        ));
+                    }
+                    label.push_str(&format!(
+                        "\nCI {} · {} {}",
+                        self.preview["ci"].as_str().unwrap_or("?"),
+                        lang.text("Approvals", "Одобрения"),
+                        self.preview["approvals"].as_str().unwrap_or("?")
+                    ));
+                }
+                _ => {}
+            }
+        }
+        label
     }
     fn payload(&self) -> Value {
         json!({"body":self.text})
@@ -249,52 +350,195 @@ impl Draft {
     }
 }
 
+pub(crate) fn can_merge(s: &State) -> bool {
+    let m = &s.object;
+    !s.read_only
+        && m["draft"] == false
+        && m["merged"] != true
+        && m["has_conflicts"] != true
+        && matches!(m["state"].as_str(), Some("opened" | "open"))
+        && match s.provider {
+            Provider::Github => {
+                m["mergeable"] == true && m["base"]["repo"]["allow_merge_commit"] != false
+            }
+            Provider::Gitlab => {
+                m["user"]["can_merge"] == true && m["detailed_merge_status"] == "mergeable"
+            }
+        }
+}
+
+fn action_name(a: &Action, p: Provider, l: Language) -> &'static str {
+    match a {
+        Action::Inline(_) => l.text("Line comment", "Комментарий к строке"),
+        Action::Reply(_) => l.text("Reply", "Ответ"),
+        Action::Approve => l.text("Approve", "Одобрить"),
+        Action::Changes => l.text("Request changes", "Запросить изменения"),
+        Action::Comment => l.text("Comment-only review", "Ревью без решения"),
+        Action::Merge if p == Provider::Github => l.text("Merge commit", "Слияние с коммитом"),
+        Action::Merge => l.text("Merge · project strategy", "Слияние по правилам проекта"),
+    }
+}
+
+impl Draft {
+    pub(crate) fn takes_text(&self) -> bool {
+        !matches!(self.target.action, Some(Action::Merge))
+            && !(self.target.provider == Provider::Gitlab
+                && matches!(self.target.action, Some(Action::Approve)))
+    }
+    pub(crate) fn editable(&self) -> bool {
+        self.mode == Mode::Edit && !self.stale && self.takes_text()
+    }
+    pub(crate) fn saved(&self) -> bool {
+        self.saved
+    }
+    pub(crate) fn paste(&mut self, text: &str, l: Language) {
+        if self.editable() {
+            self.insert(text, l);
+            if self.message.is_empty() {
+                self.persist(false, l);
+            }
+        }
+    }
+    fn receipt(&self, resp: &Response) -> bool {
+        let Response::Json(v) = resp else {
+            return false;
+        };
+        let actor = if self.target.provider == Provider::Github {
+            &v["user"]
+        } else {
+            &v["author"]
+        };
+        if actor["id"].is_number()
+            && actor["id"] != self.actor
+            && !matches!(self.target.action, Some(Action::Merge | Action::Approve))
+        {
+            return false;
+        }
+        let Some(a) = &self.target.action else {
+            return number(v, "id") > 0 && v["body"] == self.text;
+        };
+        let p = self.target.provider;
+        if !review_action::receipt(p, a, resp) {
+            return false;
+        }
+        if p == Provider::Github {
+            if !matches!(a, Action::Merge | Action::Reply(_))
+                && v["commit_id"] != self.target.revision["head_sha"]
+            {
+                return false;
+            }
+            if v["user"]["id"].is_number() && v["user"]["id"] != self.actor {
+                return false;
+            }
+        } else if matches!(a, Action::Merge | Action::Approve) {
+            return v["id"] == self.target.id
+                && (matches!(a, Action::Merge)
+                    || v["approved_by"]
+                        .as_array()
+                        .is_some_and(|users| users.iter().any(|u| u["user"]["id"] == self.actor)));
+        }
+        let note = if p == Provider::Gitlab && matches!(a, Action::Inline(_)) {
+            &v["notes"][0]
+        } else {
+            v
+        };
+        if note["author"]["id"].is_number()
+            && note["author"]["id"] != self.actor
+            && !matches!(a, Action::Merge | Action::Approve)
+        {
+            return false;
+        }
+        if let Action::Inline(pos) = a {
+            if p == Provider::Github {
+                let (side, line) = if pos["new_line"].is_null() {
+                    ("LEFT", &pos["old_line"])
+                } else {
+                    ("RIGHT", &pos["new_line"])
+                };
+                if note["path"] != pos["new_path"] || note["side"] != side || &note["line"] != line
+                {
+                    return false;
+                }
+            } else if !["old_line", "new_line", "old_path", "new_path"]
+                .iter()
+                .all(|k| note["position"][*k] == pos[*k])
+                || note["position"]["head_sha"] != self.target.revision["head_sha"]
+            {
+                return false;
+            }
+        }
+        self.text.is_empty() || note["body"] == self.text
+    }
+}
 pub(crate) fn available(s: &State) -> bool {
     !s.read_only
         && !s.loading
         && s.error.is_none()
         && !s.text.is_empty()
-        && Target::new(s).is_some()
+        && Target::new(s, None).is_some()
 }
-pub(crate) fn open(s: &mut State) {
+pub(crate) fn open(s: &mut State, action: Option<Action>) -> Option<Request> {
     let l = s.language;
-    let Some(target) = Target::new(s) else {
-        return;
-    };
-    if s.loading || !available(s) && s.draft.as_ref().is_none_or(|d| d.target != target) {
-        return;
+    if s.read_only || s.loading || s.text.is_empty() {
+        return None;
     }
-    let draft = s.draft.get_or_insert_with(|| Draft {
-        target: target.clone(),
-        mode: Mode::Edit,
-        text: String::new(),
-        cursor: 0,
-        message: String::new(),
-        uncertain: false,
-        checked: None,
-    });
-    if draft.target != target {
+    let Some(target) = Target::new(s, action) else {
         s.error = Some(
             l.text(
-                "Finish the other draft first · q to review it",
-                "Сначала завершите другой черновик · q для просмотра",
+                "Required revision unavailable · reload the change",
+                "Нет данных о версии · обновите запрос",
             )
             .into(),
         );
-        return;
+        return None;
+    };
+    if let Some(d) = &mut s.draft {
+        if d.target != target {
+            s.error = Some(
+                l.text(
+                    "Return to the first draft or discard it",
+                    "Вернитесь к первому черновику или удалите его",
+                )
+                .into(),
+            );
+            return None;
+        }
+        d.mode = if d.uncertain {
+            Mode::Unknown
+        } else {
+            Mode::Edit
+        };
+    } else {
+        s.draft = Some(Draft {
+            target,
+            mode: if s.demo { Mode::Edit } else { Mode::Identify },
+            text: String::new(),
+            cursor: 0,
+            message: String::new(),
+            uncertain: false,
+            checked: None,
+            actor: if s.demo { 88 } else { 0 },
+            store: None,
+            preview: Value::Null,
+            saved: false,
+            stale: false,
+            original: None,
+        });
     }
     s.error = None;
-    draft.mode = if draft.uncertain {
-        Mode::Unknown
-    } else {
-        Mode::Edit
-    };
     s.popup_scroll = 0;
     s.popup = Some(Popup::Comment);
+    (s.draft.as_ref()?.mode == Mode::Identify).then(|| Request::get("user"))
 }
 pub(crate) fn guard_exit(s: &mut State) -> bool {
     let Some(d) = &mut s.draft else { return false };
-    if d.mode != Mode::Sending && d.mode != Mode::Checking {
+    if d.saved && d.mode != Mode::Sending {
+        return false;
+    }
+    if !matches!(
+        d.mode,
+        Mode::Sending | Mode::Checking | Mode::Identify | Mode::Reconciling
+    ) {
         d.mode = Mode::Discard;
         s.popup = Some(Popup::Comment);
         s.popup_scroll = 0;
@@ -304,22 +548,34 @@ pub(crate) fn guard_exit(s: &mut State) -> bool {
 pub(crate) fn key(s: &mut State, k: KeyEvent) -> Option<Request> {
     use KeyCode::*;
     let l = s.language;
-    let current = Target::new(s);
+    let action = s.draft.as_ref()?.target.action.clone();
+    let current = Target::new(s, action.clone());
     let d = s.draft.as_mut()?;
-    if matches!(d.mode, Mode::Sending | Mode::Checking) {
+    if matches!(
+        d.mode,
+        Mode::Identify | Mode::Sending | Mode::Checking | Mode::Reconciling
+    ) {
         return None;
     }
     if k.code == Esc {
         if d.mode == Mode::Preview {
             d.mode = Mode::Edit;
         } else {
-            if d.text.is_empty() {
+            if d.saved || (d.text.is_empty() && !d.uncertain) {
+                if d.saved {
+                    s.status = l
+                        .text(
+                            "Saved locally · repeat the same action to resume",
+                            "Сохранено на диске · повторите действие для возврата",
+                        )
+                        .into();
+                }
                 s.draft = None;
             } else {
                 s.status = l
                     .text(
-                        "Draft in memory · a to resume here",
-                        "Черновик в памяти · a продолжить здесь",
+                        "Draft in memory · resume here",
+                        "Черновик в памяти · продолжите здесь",
                     )
                     .into();
             }
@@ -331,14 +587,27 @@ pub(crate) fn key(s: &mut State, k: KeyEvent) -> Option<Request> {
         d.mode = Mode::Discard;
         return None;
     }
+    let bound = !s.read_only && current.as_ref() == Some(&d.target) && !d.stale;
     match (d.mode, k.code) {
         (Mode::Discard, F(4)) => {
+            if !d.remove() {
+                d.message = l
+                    .text("Could not remove draft", "Не удалось удалить черновик")
+                    .into();
+                return None;
+            }
             s.draft = None;
             s.popup = None;
             s.status = l.text("Draft discarded", "Черновик удалён").into();
         }
-        (Mode::Edit, F(2)) if !s.read_only && current.as_ref() == Some(&d.target) => {
-            if d.text.trim().is_empty() {
+        (Mode::Unknown, F(6)) if bound => {
+            d.mode = Mode::Reconciling;
+            d.message.clear();
+            return Some(d.check(false));
+        }
+        (Mode::Edit, F(2)) if bound && !d.uncertain => {
+            if d.text.trim().is_empty() && !matches!(action, Some(Action::Approve | Action::Merge))
+            {
                 d.message = l.text("Enter a comment", "Введите комментарий").into();
             } else if d.target.provider == Provider::Gitlab
                 && d.text
@@ -351,15 +620,17 @@ pub(crate) fn key(s: &mut State, k: KeyEvent) -> Option<Request> {
                         "Команды GitLab запрещены · уберите / в начале строки",
                     )
                     .into();
-            } else if d.message.is_empty() {
+            } else if d.message.is_empty() && d.persist(false, l) {
                 d.mode = Mode::Checking;
                 s.popup_scroll = 0;
-                return Some(Request::get(&d.target.detail));
+                return Some(if s.demo && action.is_none() {
+                    Request::get(&d.target.detail)
+                } else {
+                    d.check(false)
+                });
             }
         }
-        (Mode::Preview, F(4))
-            if !s.read_only && current.as_ref() == Some(&d.target) && !d.uncertain =>
-        {
+        (Mode::Preview, F(4)) if bound && !d.uncertain => {
             if d.checked.is_none_or(|t| t.elapsed().as_secs() >= 60) {
                 d.mode = Mode::Edit;
                 s.error = Some(
@@ -371,24 +642,38 @@ pub(crate) fn key(s: &mut State, k: KeyEvent) -> Option<Request> {
                 );
                 return None;
             }
+            // Persist an in-flight marker *before* handing the request to the worker.
+            if !d.persist(true, l) {
+                return None;
+            }
             d.mode = Mode::Sending;
             s.popup = None;
-            return Some(Request::Json {
-                method: Method::Post,
-                endpoint: d.target.path.clone(),
-                body: Some(d.payload()),
+            return Some(if s.demo && action.is_none() {
+                Request::Json {
+                    method: Method::Post,
+                    endpoint: d.target.path.clone(),
+                    body: Some(d.payload()),
+                }
+            } else {
+                d.check(true)
             });
         }
-        (Mode::Edit, _) => d.edit(k, l),
-        (_, Up | PageUp) => {
+        (_, Up | PageUp) if !d.editable() => {
             s.popup_scroll = s
                 .popup_scroll
                 .saturating_sub(if k.code == Up { 1 } else { 8 })
         }
-        (_, Down | PageDown) => {
+        (_, Down | PageDown) if !d.editable() => {
             s.popup_scroll = s
                 .popup_scroll
                 .saturating_add(if k.code == Down { 1 } else { 8 })
+        }
+        (Mode::Edit, _) if d.editable() => {
+            let len = d.text.len();
+            d.edit(k, l);
+            if d.text.len() != len {
+                d.persist(false, l);
+            }
         }
         _ => {}
     }
@@ -397,26 +682,54 @@ pub(crate) fn key(s: &mut State, k: KeyEvent) -> Option<Request> {
 
 pub(crate) fn receive(s: &mut State, result: &mut Result<Response, ApiError>) -> bool {
     let l = s.language;
-    if s.draft.is_none() {
+    let Some(old) = s.draft.as_ref() else {
         return false;
-    }
-    let current = Target::new(s);
+    };
+    let current = Target::new(s, old.target.action.clone());
     let project_id = s.project_id();
-    let Some(d) = &mut s.draft else { return false };
+    let d = s.draft.as_mut().unwrap();
     match d.mode {
+        Mode::Identify => {
+            if let Ok(Response::Json(v)) = result
+                && current.as_ref() == Some(&d.target)
+                && number(v, "id") > 0
+                && d.restore(number(v, "id"), l).is_ok()
+            {
+                s.status = l.text("Draft ready", "Черновик открыт").into();
+            } else {
+                s.draft = None;
+                s.popup = None;
+                s.error=Some(match result {Err(e)=>e.message.clone(),_=>l.text("Cannot open private draft · check account, permissions or another session","Не удалось открыть черновик · проверьте аккаунт, права или другую сессию").into()});
+            }
+            true
+        }
+        Mode::Reconciling => {
+            d.mode = Mode::Unknown;
+            d.message = match result {
+                Ok(Response::Json(v)) => string(v, "result").into(),
+                Err(e) => e.message.clone(),
+                _ => l.text("Unconfirmed", "Не подтверждено").into(),
+            };
+            true
+        }
         Mode::Checking => {
-            if matches!(result,Ok(Response::Json(v)) if d.target.valid(v,project_id))
+            let legacy = s.demo && d.target.action.is_none();
+            if let Ok(Response::Json(v)) = result
                 && current.as_ref() == Some(&d.target)
                 && !s.read_only
+                && (if legacy {
+                    d.target.valid(v, project_id)
+                } else {
+                    number(v, "project") > 0
+                })
             {
                 d.mode = Mode::Preview;
+                d.preview = v.take();
                 d.checked = Some(std::time::Instant::now());
                 s.status = l.text("Target checked", "Объект проверен").into();
             } else {
                 d.mode = Mode::Edit;
-                s.status = l
-                    .text("Draft retained", "Черновик сохранён в памяти")
-                    .into();
+                s.status = l.text("Draft retained", "Черновик сохранён").into();
                 s.error = Some(match result {
                     Err(e) => e.message.clone(),
                     _ => l
@@ -430,16 +743,21 @@ pub(crate) fn receive(s: &mut State, result: &mut Result<Response, ApiError>) ->
             true
         }
         Mode::Sending => {
-            if matches!(result,Ok(Response::Json(v)) if number(v,"id")>0 && v["body"]==d.text) {
+            if result.as_ref().is_ok_and(|v| d.receipt(v)) {
+                if !d.remove() {
+                    s.status = l
+                        .text(
+                            "Sent · local pending marker remains",
+                            "Отправлено · на диске осталась отметка об отправке",
+                        )
+                        .into();
+                }
                 s.draft = None;
             } else {
                 if result.is_ok() {
                     *result = Err(ApiError {
                         message: l
-                            .text(
-                                "Invalid comment receipt",
-                                "Не удалось подтвердить публикацию",
-                            )
+                            .text("Invalid receipt", "Не удалось подтвердить отправку")
                             .into(),
                         uncertain: true,
                         http_status: None,
@@ -451,7 +769,11 @@ pub(crate) fn receive(s: &mut State, result: &mut Result<Response, ApiError>) ->
                 } else {
                     Mode::Edit
                 };
+                if d.uncertain && !s.demo {
+                    s.popup = Some(Popup::Comment);
+                }
                 if !d.uncertain {
+                    d.persist(false, l);
                     s.popup = Some(Popup::Comment);
                 }
             }
@@ -461,63 +783,5 @@ pub(crate) fn receive(s: &mut State, result: &mut Result<Response, ApiError>) ->
     }
 }
 
-// Both demos already provide the original comment pages. Layer bounded session
-// replies on top of those same pages after the demo validates the endpoint.
-#[derive(Default)]
-pub(crate) struct DemoReplies(Vec<(String, Value)>);
-impl DemoReplies {
-    pub fn execute(
-        &mut self,
-        req: &Request,
-        mut run: impl FnMut(&Request) -> Result<Response, ApiError>,
-        lang: crate::i18n::Language,
-    ) -> Result<Response, ApiError> {
-        let Request::Json {
-            endpoint,
-            method,
-            body,
-        } = req
-        else {
-            return run(req);
-        };
-        let (path, query) = endpoint.split_once('?').unwrap_or((endpoint, ""));
-        if !path.ends_with("/notes") && !path.ends_with("/comments") {
-            return run(req);
-        }
-        if *method == Method::Post
-            && let Some(text) = body.as_ref().and_then(|b| b["body"].as_str())
-        {
-            run(&Request::get(path))?;
-            if self.0.len() >= 32 || text.len() > LIMIT {
-                return Err(ApiError {
-                    message: lang
-                        .text(
-                            "Demo comment limit reached",
-                            "Слишком много комментариев в деморежиме",
-                        )
-                        .into(),
-                    uncertain: false,
-                    http_status: None,
-                });
-            }
-            let note = json!({"id":10000+self.0.len(),"body":text,"author":{"name":"demo"},"created_at":"DEMO"});
-            self.0.push((path.to_owned(), note.clone()));
-            return Ok(Response::Json(note));
-        }
-        let mut response = run(req)?;
-        if *method == Method::Get
-            && !query
-                .split('&')
-                .any(|p| p.starts_with("page=") && p != "page=1")
-            && let Response::Json(Value::Array(rows)) = &mut response
-        {
-            rows.extend(
-                self.0
-                    .iter()
-                    .filter(|(p, _)| p == path)
-                    .map(|(_, note)| note.clone()),
-            );
-        }
-        Ok(response)
-    }
-}
+mod demo;
+pub(crate) use demo::DemoReplies;
