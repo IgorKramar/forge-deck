@@ -66,6 +66,9 @@ impl App {
     }
 
     fn fetch(&mut self, request: Request) -> Vec<Effect> {
+        if request.is_mutation() && self.state.read_only {
+            return self.write_disabled();
+        }
         if request.is_mutation() {
             self.unknown_change = None;
             self.after_load = None;
@@ -90,10 +93,24 @@ impl App {
         }]
     }
 
+    fn write_disabled(&mut self) -> Vec<Effect> {
+        self.state.error = Some(
+            self.state
+                .language
+                .text("Read-only mode", "Только чтение")
+                .into(),
+        );
+        Vec::new()
+    }
+
     pub fn refresh(&mut self) -> Vec<Effect> {
+        if self.mutation_pending() {
+            return Vec::new();
+        }
         match self.request() {
             Ok(request) => self.fetch(request),
             Err(error) => {
+                self.cancel();
                 self.state.error = Some(error);
                 Vec::new()
             }
@@ -761,6 +778,9 @@ impl App {
     }
 
     fn edit_setting(&mut self) -> Vec<Effect> {
+        if self.state.read_only {
+            return self.write_disabled();
+        }
         if self.state.loading {
             return Vec::new();
         }
@@ -856,8 +876,9 @@ impl App {
         }
         let body = crate::tr!(
             self.state.language,
-            "Project: {}\n\n{}\n\nBefore: {}\nAfter: {}\n\nOnly this field will be changed.",
-            "Проект: {}\n\n{}\n\nБыло: {}\nСтало: {}\n\nБудет изменено только это поле.",
+            "Server: {}\nProject: {}\n\n{}\n\nBefore: {}\nAfter: {}\n\nOnly this field will be changed.",
+            "Сервер: {}\nПроект: {}\n\n{}\n\nБыло: {}\nСтало: {}\n\nБудет изменено только это поле.",
+            self.state.host,
             self.state
                 .context
                 .project
@@ -898,6 +919,9 @@ impl App {
     }
 
     fn ci_action(&mut self, action: &str) -> Vec<Effect> {
+        if self.state.read_only {
+            return self.write_disabled();
+        }
         if self.state.loading {
             return Vec::new();
         }
@@ -943,6 +967,15 @@ impl App {
             return Vec::new();
         }
         let id = number(record, "id");
+        if id == 0 || project == 0 {
+            self.state.error = Some(
+                self.state
+                    .language
+                    .text("Missing CI target ID", "Нет идентификатора CI")
+                    .into(),
+            );
+            return Vec::new();
+        }
         let label = match action {
             "retry" => self.state.language.text("Retry", "Повторить"),
             "cancel" => self.state.language.text("Cancel", "Отменить"),
@@ -965,8 +998,9 @@ impl App {
             ),
             body: crate::tr!(
                 self.state.language,
-                "Project: {}\nResource: {name} #{id}\nAction: {label}\n\nThis action will be sent to {}.{}",
-                "Проект: {}\nОбъект: {name} #{id}\nДействие: {label}\n\nДействие будет отправлено в {}.{}",
+                "Server: {}\nProject: {}\nResource: {name} #{id}\nAction: {label}\n\nThis action will be sent to {}.{}",
+                "Сервер: {}\nПроект: {}\nОбъект: {name} #{id}\nДействие: {label}\n\nДействие будет отправлено в {}.{}",
+                self.state.host,
                 self.state
                     .context
                     .project
@@ -1354,7 +1388,7 @@ impl App {
     }
 
     pub fn accept(&mut self, id: u64, result: Result<Response, ApiError>) -> Vec<Effect> {
-        if id != self.generation {
+        if id != self.generation || self.active.is_none() {
             return Vec::new();
         }
         let was_mutation = self.mutation_pending();
@@ -1623,6 +1657,43 @@ mod tests {
         let id = app.generation;
         app.accept(id, Ok(Response::Json(value)));
     }
+    #[test]
+    fn read_only_denies_ci_and_settings_even_at_dispatch() {
+        let mut app = App::new("example.org".into(), true);
+        app.state.read_only = true;
+        app.state.context.project = Some(json!({"id":7}));
+        app.state.context.view = View::Pipelines;
+        app.state.rows = vec![json!({"id":2,"status":"failed"})];
+        assert!(app.key(key('r')).is_empty());
+        assert!(app.state.popup.is_none());
+        assert!(
+            app.fetch(Request::post("projects/7/pipelines/2/retry"))
+                .is_empty()
+        );
+        assert!(!app.mutation_pending());
+        app.state.context.view = View::Settings;
+        app.key(enter());
+        assert!(app.state.popup.is_none());
+        assert_eq!(app.state.error.as_deref(), Some("Read-only mode"));
+        assert!(!app.refresh().is_empty());
+    }
+    #[test]
+    fn completed_and_invalidated_requests_cannot_overwrite_the_screen() {
+        let mut app = App::new("example.org".into(), true);
+        app.refresh();
+        finish(&mut app, json!([{"id":7}]));
+        finish(&mut app, json!([{"id":99}]));
+        assert_eq!(app.state.rows[0]["id"], 7);
+        app.refresh();
+        let stale = app.generation;
+        app.state.context.view = View::Settings;
+        assert!(app.refresh().is_empty());
+        app.accept(stale, Ok(Response::Json(json!({"id":99}))));
+        assert!(app.state.object.is_null());
+        assert!(!app.state.loading);
+        assert!(app.state.error.is_some());
+    }
+
     #[test]
     fn project_navigation_history_and_stale_response() {
         let mut app = App::new("example.org".into(), true);

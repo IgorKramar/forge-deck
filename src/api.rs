@@ -314,6 +314,7 @@ impl Api {
         }
         let mutation = method != Method::Get;
         let mut command = Command::new(&self.program);
+        scope_cli(&mut command, self.provider, &self.host);
         command.args(["api", "--hostname", &self.host, "--method", method.name()]);
         if self.provider == Provider::Github {
             command.args([
@@ -499,13 +500,61 @@ fn error(message: impl Into<String>, uncertain: bool) -> ApiError {
     }
 }
 
+// A token inherited from the shell has no inherent host binding. Never
+// forward it to a different CLI or a server selected later in the TUI.
+fn scope_cli(cmd: &mut Command, provider: Provider, host: &str) {
+    let host_var = match provider {
+        Provider::Github => "GH_HOST",
+        Provider::Gitlab => "GITLAB_HOST",
+    };
+    let bound = std::env::var(host_var).unwrap_or_else(|_| provider.default_host().to_owned());
+    if provider != Provider::Gitlab || !bound.eq_ignore_ascii_case(host) {
+        for name in [
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "GLAB_TOKEN",
+            "CI_JOB_TOKEN",
+        ] {
+            cmd.env_remove(name);
+        }
+    }
+    if provider != Provider::Github || !bound.eq_ignore_ascii_case(host) {
+        for name in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+        ] {
+            cmd.env_remove(name);
+        }
+    }
+    for name in [
+        "GH_DEBUG",
+        "GH_FORCE_TTY",
+        "GLAB_DEBUG_HTTP",
+        "GITLAB_URI",
+        "GITLAB_URL",
+        "GITLAB_API_HOST",
+        "GITLAB_API_PROTOCOL",
+        "GITLAB_SKIP_TLS_VERIFY",
+        "GLAB_SKIP_TLS_VERIFY",
+        "DEBUG",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd.env(host_var, host)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+}
+
 fn classify_error(stderr: &[u8], mutation: bool) -> ApiError {
     let message = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     let status = |code: &str| {
         message.contains(&format!("http {code}"))
             || message.contains(&format!("status code: {code}"))
     };
-    if status("401")
+    let failure = if status("401")
         || message.contains("401 unauthorized")
         || message.contains("not logged")
         || message.contains("auth login")
@@ -534,6 +583,8 @@ fn classify_error(stderr: &[u8], mutation: bool) -> ApiError {
             "Достигнут лимит запросов GitLab (429). Повторите чтение позже.",
             false,
         )
+    } else if status("409") || message.contains("409 conflict") {
+        error("Конфликт данных (409). Обновите экран.", false)
     } else if status("400")
         || status("422")
         || message.contains("400 bad request")
@@ -548,6 +599,13 @@ fn classify_error(stderr: &[u8], mutation: bool) -> ApiError {
             "glab завершился с ошибкой. Проверьте подключение и выбранный сервер.",
             mutation,
         )
+    };
+    let code = [400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504]
+        .into_iter()
+        .find(|c| status(&c.to_string()));
+    ApiError {
+        http_status: failure.http_status.or(code),
+        ..failure
     }
 }
 
@@ -626,7 +684,9 @@ fn terminal_text(text: &str, expand_tabs: bool) -> String {
     }
     impl vte::Perform for Output {
         fn print(&mut self, character: char) {
-            if !character.is_control() {
+            if !character.is_control()
+                && !matches!(character,'\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
                 self.text.push(character);
             }
         }
@@ -896,6 +956,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn diagnostics_are_typed_and_do_not_repeat_uncertain_changes() {
+        for code in [401, 403, 404, 409, 429, 500, 502, 503, 504] {
+            let error = classify_error(format!("PRIVATE HTTP {code}").as_bytes(), true);
+            assert_eq!(error.http_status, Some(code));
+            assert_eq!(error.uncertain, code >= 500);
+            assert!(!error.message.contains("PRIVATE"));
+        }
+        assert_eq!(sanitize_text("ab\u{202e}cd\u{2069}"), "abcd");
+    }
     #[test]
     fn body_uses_stdin_and_json_values_are_sanitized() {
         let fake = FakeCli::new(

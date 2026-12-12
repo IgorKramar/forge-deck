@@ -43,6 +43,11 @@ struct Args {
     demo: bool,
     #[arg(
         long,
+        help = "Disable remote changes, including CI actions and settings"
+    )]
+    read_only: bool,
+    #[arg(
+        long,
         help = "Check the connection by reading the first project page, then exit"
     )]
     check: bool,
@@ -195,19 +200,21 @@ fn run(app: &mut App, preferences: &mut Preferences) -> io::Result<()> {
         let initial = app.refresh();
         effects(app, initial, &send_work, preferences);
         let mut redraw = true;
+        let mut last_draw = std::time::Instant::now();
         loop {
             while let Ok((id, result)) = receive_result.try_recv() {
                 let next = app.accept(id, result);
                 effects(app, next, &send_work, preferences);
                 redraw = true;
             }
-            if redraw || app.state.loading {
+            if redraw || (app.state.loading && last_draw.elapsed() >= Duration::from_millis(100)) {
+                last_draw = std::time::Instant::now();
                 app.state.tick = app.state.tick.wrapping_add(1);
                 terminal.draw(|frame| ui::draw(frame, &app.state))?;
                 redraw = false;
             }
             if event::poll(Duration::from_millis(if app.state.loading {
-                100
+                16
             } else {
                 250
             }))? {
@@ -268,6 +275,7 @@ fn main() {
         });
         let mut app = App::new(host.clone(), args.demo);
         app.state.provider = provider;
+        app.state.read_only = args.read_only;
         app.state.language = language;
         gitlab_deck::api::validate_host(&host)
             .map_err(|message| language.error_message(&message))?;

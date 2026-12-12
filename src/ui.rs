@@ -113,7 +113,14 @@ fn header(frame: &mut Frame, area: Rect, state: &State) {
         .as_ref()
         .map(|p| string(p, "path_with_namespace"))
         .or_else(|| state.context.group.as_ref().map(|g| string(g, "full_path")));
-    let mut host = vec![Span::styled(state.host.clone(), fg(SOFT))];
+    let mut host = Vec::new();
+    if state.read_only {
+        host.push(Span::styled(
+            language.text("READ ONLY  ", "ТОЛЬКО ЧТЕНИЕ  "),
+            bold(YELLOW),
+        ));
+    }
+    host.push(Span::styled(state.host.clone(), fg(SOFT)));
     if let Some(context) = context {
         host.push(Span::styled(format!("  /  {context}"), fg(MUTED)));
     }
@@ -750,6 +757,8 @@ fn text_view(frame: &mut Frame, area: Rect, state: &State) {
     let lines = state
         .text
         .lines()
+        .skip(usize::from(state.scroll))
+        .take(usize::from(inner.height))
         .map(|line| {
             let color = if state.context.view == View::MrDiff {
                 if line.starts_with("+++") || line.starts_with("---") {
@@ -781,10 +790,7 @@ fn text_view(frame: &mut Frame, area: Rect, state: &State) {
             )
         })
         .collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(lines).scroll((state.scroll, state.scroll_x)),
-        inner,
-    );
+    frame.render_widget(Paragraph::new(lines).scroll((0, state.scroll_x)), inner);
 }
 
 fn settings(frame: &mut Frame, area: Rect, state: &State) {
@@ -891,7 +897,11 @@ fn details(frame: &mut Frame, area: Rect, state: &State) {
         lines.extend([
             Line::styled(setting.key, fg(MUTED)),
             Line::from(""),
-            Line::from(language.text("e / Enter — edit", "e / Enter — изменить")),
+            Line::from(if state.read_only {
+                language.text("Read-only", "Только чтение")
+            } else {
+                language.text("e / Enter — edit", "e / Enter — изменить")
+            }),
             Line::from(""),
             Line::styled(
                 language.text(
@@ -1071,6 +1081,9 @@ fn ci_preview(item: &Value, state: &State) -> Vec<Line<'static>> {
             Line::from(""),
         ]);
     }
+    if state.read_only {
+        return lines;
+    }
     lines.extend([
         Line::styled(language.text("r — retry", "r — повторить"), fg(MUTED)),
         Line::styled(
@@ -1141,6 +1154,10 @@ fn fact(label: &str, value: &str) -> Line<'static> {
 fn footer(frame: &mut Frame, area: Rect, state: &State) {
     let language = state.language;
     let contextual = match state.context.view {
+        View::Pipelines | View::Jobs | View::Settings if state.read_only => language.text(
+            "Read-only   j/k select   R refresh   Esc back",
+            "Только чтение   j/k выбор   R обновить   Esc назад",
+        ),
         View::Projects | View::Groups | View::Favorites => language.text(
             "Enter open   / search   * favorite   n/N pages",
             "Enter открыть   / поиск   * избранное   n/N страницы",
@@ -1280,8 +1297,8 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
                     "p / b / s        CI / ветки / настройки проекта",
                 ),
                 language.text(
-                    "Enter            open selection; edit a setting",
-                    "Enter            открыть выбранное; изменить поле настроек",
+                    "Enter            open selection",
+                    "Enter            открыть выбранное",
                 ),
                 language.text(
                     "Esc / Backspace  go back",
@@ -1349,9 +1366,20 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
                 ),
             ];
             frame.render_widget(
-                Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll, 0)),
+                Paragraph::new(
+                    lines
+                        .into_iter()
+                        .filter(|line| {
+                            !state.read_only
+                                || !line.starts_with("r / x")
+                                    && !line.starts_with("e  ")
+                                    && !line.starts_with("Enter / y")
+                        })
+                        .map(Line::from)
+                        .collect::<Vec<_>>(),
+                )
+                .wrap(Wrap { trim: false })
+                .scroll((scroll, 0)),
                 inner,
             );
         }

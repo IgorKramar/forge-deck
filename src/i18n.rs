@@ -82,6 +82,7 @@ impl Language {
     }
     fn known_error(self, message: &str) -> String {
         match message {
+            "Конфликт данных (409). Обновите экран." | "Conflict (409). Refresh this view." => self.text("Conflict (409). Refresh this view.", "Конфликт данных (409). Обновите экран.").into(),
             "Запрос отменён" | "Request canceled" => self.text("Request canceled", "Запрос отменён").into(),
             "Запрос отменён до отправки" | "Request canceled before sending" => self.text("Request canceled before sending", "Запрос отменён до отправки").into(),
             "GitLab вернул неверный проект для избранного" | "GitLab returned the wrong project for favorites" => self.text("GitLab returned the wrong project for favorites", "GitLab вернул неверный проект для избранного").into(),
