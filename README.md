@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/brand/mark.svg" alt="" width="68">
+
 # Forge Deck
 
 **English** · [Русский](README.ru.md)
@@ -19,12 +21,16 @@ Repositories · pull & merge requests · Actions & pipelines
 
 </div>
 
-![GitHub repositories in Forge Deck](docs/screenshots/github/projects.png)
+![Side-by-side code review in the offline demo](docs/screenshots/tour/split.png)
+
+**0.4.0 development build.** The binary installation example still points to the published 0.3.0 release. To try the new features, build this branch with `cargo install --path . --locked` and start `forge-deck --demo --workspace --provider github`.
+
+[User guide](docs/guide.md) · [Terminal recording](docs/screenshots/tour/demo.cast) · [Capabilities and checks](docs/releases/v0.4.0.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
 **Find a repository, review a change, and follow CI down to its job log — all from your terminal.**
 Forge Deck is a standalone Rust TUI for GitHub, GitHub Enterprise, GitLab.com, and self-managed GitLab. No local checkout required. Authentication stays with the `gh` and `glab` you already use.
 
-Tokyo Night colors, Nerd Font icons, rounded panels, room to breathe, and a clear focus indicator. Press **`G`** to switch platforms; your server and favorites are remembered separately.
+Press **`w`** for commands and recent projects, **`G`** to switch platforms or **`T`** to switch palettes. Use `--read-only` to prevent remote changes.
 
 ## What's inside
 
@@ -35,7 +41,11 @@ Tokyo Night colors, Nerd Font icons, rounded panels, room to breathe, and a clea
 | **Review** | Open PRs, descriptions, file patches, general PR comments; global PRs involving you | Open MRs, descriptions, diffs, comments; global MR list |
 | **CI** | Actions runs → jobs → logs; rerun a run or job, cancel a run | Pipelines → jobs → logs; retry, cancel, start manual jobs |
 | **Settings** | Eight repository settings, administrator access required | Fifteen project settings, Maintainer/Owner required |
-| **Workspace** | Local favorites, paging, EN/RU | Local favorites, paging, EN/RU |
+| **Workspace** | Favorites, recent projects, unread notifications | Favorites, recent projects, pending to-dos |
+| **Issues** | Assigned and project issues, page filters, comments | Assigned and project issues, server search, notes |
+| **History** | Commits, release notes and asset names | Commits, release notes and links |
+
+[Workspace](docs/screenshots/tour/workspace.png) · [Assigned work](docs/screenshots/tour/issues.png) · [Inbox](docs/screenshots/tour/inbox.png) · [Light palette](docs/screenshots/tour/daylight.png) · [80 × 24](docs/screenshots/tour/compact.png)
 
 <details>
 <summary><strong>Follow GitHub Actions</strong></summary>
@@ -111,7 +121,7 @@ cargo install --path . --locked
 
 </details>
 
-Use a true-color terminal and a [Nerd Font](https://www.nerdfonts.com/) for the look above. Minimum size: **80 × 24**. In narrow windows, `Tab` brings the sidebar or preview into focus.
+Use an 80 × 24 or larger terminal. No icon font is required. Try `--theme terminal` for ANSI or `--theme mono` for monochrome. Tab changes focus.
 
 ## Quick start
 
@@ -181,6 +191,12 @@ Application labels are translated. Repository contents, comments, diffs, and log
 
 | Keys | Action |
 |:---|:---|
+| `w` / `:`, `F`, `T` | Workspace, favorites, next theme |
+| `4` / `i`, `5` | Assigned / repository issues, inbox |
+| `h` / `t` | Commits / releases |
+| `u` in a PR/MR | Review comments or discussions |
+| `v`, `{` / `}`, `K` / `J` | Split diff at 110+ columns, previous/next file, previous/next hunk |
+| `a` after `c` | Draft general comment, F2 check and preview, F4 publish |
 | `j` / `k`, `↑` / `↓`, `PgUp` / `PgDn` | Select a row or scroll |
 | `←` / `→` in text | Scroll horizontally |
 | `Tab` / `Shift+Tab` | Focus sidebar / content / preview |
@@ -201,7 +217,7 @@ Application labels are translated. Repository contents, comments, diffs, and log
 | `L` | Switch EN/RU |
 | `?` / `q` | Help / quit |
 
-`q` closes an open dialog first. `Ctrl+C` exits.
+In a text field, `q` types a letter. Esc closes the editor and keeps one draft in memory. Ctrl+D then F4 discards it. A draft blocks exit and server switching. It does not survive process loss.
 
 ## Features and limits
 
@@ -218,11 +234,11 @@ Application labels are translated. Repository contents, comments, diffs, and log
 
 **Lists use pages of 50 records.** Files, jobs, and favorites are filtered on the current page; GitHub organizations and branches also use page-local filtering. GitHub repository search searches accessible GitHub repositories rather than only the loaded catalog. The global PR list uses `involves:you`; it is not a list of every PR you can access.
 
-**GitHub API limits apply.** Search exposes at most 1,000 results. Directory contents are paged locally from the Contents response, which is limited to 1,000 entries. PR file lists have a 3,000-file limit; some patches are omitted by GitHub. The comments screen shows general PR conversation, not inline review comments or review submissions. Job logs may be unavailable until the job completes. Refresh manually with `R` / `F5`.
+**GitHub API limits apply.** Search exposes at most 1,000 results. Directory contents are paged locally from the Contents response, which is limited to 1,000 entries. PR file lists have a 3,000-file limit; some patches are omitted by GitHub. Use `c` for general comments and `u` for review comments. Job logs may be unavailable until the job completes. Refresh manually with `R` / `F5`.
 
 **Responses are limited to 2 MiB.** Oversized JSON is rejected; truncated text is marked. Binary files and GitHub submodule/symlink entries are not previewed. GitLab may impose additional diff limits.
 
-**Current limits.** No instance administration, organization/group/user management, CI secret editing, comment posting, or PR/MR merging. IPv6 server addresses are unsupported. GitHub favorites resolve numeric repository IDs through the currently available, undocumented `repositories/{id}` route.
+**Current limits.** No instance administration, organization/group/user management, CI secret editing, inline posting, approvals, or PR/MR merging. IPv6 server addresses are unsupported. GitHub favorites resolve numeric repository IDs through the currently available, undocumented `repositories/{id}` route.
 
 ## Credentials and local settings
 
@@ -253,7 +269,7 @@ python3 tests/provider_hosts.py target/release/forge-deck
 python3 -m unittest discover -s tests -p test_release.py
 ```
 
-Tests use demo data and a fake CLI. PTY checks cover both platforms and languages at three terminal sizes. These checks do not change real repositories.
+Tests use demo data and a fake CLI. PTY checks cover both platforms and languages at multiple terminal sizes. These checks do not change real repositories.
 
 CI runs formatting, Clippy, Rust tests, archive validation, and smoke checks against the extracted binaries on native Linux x86_64 and ARM64 runners. Pushing a `v*` tag reruns these checks, verifies the Cargo version and source commit, then publishes both archives and `SHA256SUMS`. Release notes live in `docs/releases/`; see the [changelog](CHANGELOG.md).
 

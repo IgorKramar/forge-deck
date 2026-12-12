@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="name">
+  <title id="name">Forge Deck</title>
+  <rect x="2" y="2" width="92" height="92" rx="18" fill="#1a1b26"/>
+  <path d="M25 22H15v52h10m46 0h10V22H71" stroke="#7aa2f7" fill="none" stroke-width="6"/>
+  <path d="M33 72V24h32v9H43v11h16v9H43v19Z" fill="#c0caf5"/>
+  <path d="M51 68h16" stroke="#9ece6a" stroke-width="8"/>
+</svg>

@@ -52,7 +52,17 @@ def smoke(binary, columns, rows, language, provider):
                 assert ("Настройки" if language == "en" else "Settings").encode() in output
             else:
                 assert b"80" in output and b"24" in output
-            os.write(master, b"q")
+            if columns == 160:
+                for width, height in [(80, 24), (100, 30), (120, 40), (160, 50), (220, 30), (82, 70)]:
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+                    drain(0.08)
+                for key in [b"1", b"m", b"\r", b"d", b"v", b"J", b"u", b"4", b"\r", b"c", b"5", b"T", b"w"]:
+                    os.write(master, key)
+                    drain(0.14)
+                assert ("Workspace" if language == "ru" else "Рабочее пространство").encode() in output
+                os.write(master, b"\x03")
+            else:
+                os.write(master, b"q")
             drain(0.3)
             assert process.wait(timeout=3) == 0
             assert termios.tcgetattr(slave) == original, "Терминал не восстановлен"
@@ -72,5 +82,5 @@ if __name__ == "__main__":
     executable = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/forge-deck").resolve()
     for provider in ["gitlab","github"]:
         for language in ["en", "ru"]:
-            for size in [(160, 48), (100, 32), (72, 22)]:
+            for size in [(160, 48), (100, 32), (80, 24), (72, 22)]:
                 smoke(executable, *size, language,provider)

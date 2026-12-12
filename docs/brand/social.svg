@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="name">
+  <title id="name">Forge Deck — GitHub and GitLab in one terminal workspace</title>
+  <rect width="1280" height="640" fill="#1a1b26"/>
+  <g transform="translate(78 205) scale(2.4)">
+    <path d="M25 22H15v52h10m46 0h10V22H71" stroke="#7aa2f7" fill="none" stroke-width="6"/>
+    <path d="M33 72V24h32v9H43v11h16v9H43v19Z" fill="#c0caf5"/>
+    <path d="M51 68h16" stroke="#9ece6a" stroke-width="8"/>
+  </g>
+  <g font-family="monospace">
+    <text x="350" y="327" font-size="108" font-weight="bold" fill="#c0caf5">Forge Deck</text>
+    <text x="355" y="395" font-size="31" fill="#a9b1d6">GitHub &amp; GitLab. One terminal workspace.</text>
+    <text x="115" y="555" font-size="24" fill="#7dcfff">forge-deck --demo --workspace</text>
+    <text x="1160" y="555" text-anchor="end" font-size="24" fill="#a9b1d6">Igor Kramar</text>
+  </g>
+</svg>

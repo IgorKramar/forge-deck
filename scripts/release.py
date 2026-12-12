@@ -1,5 +1,6 @@
 """Сборка и проверка автономных Linux-архивов; только стандартная библиотека."""
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -17,6 +18,15 @@ PUBLIC_DOCS = {
                   "docs/screenshots/overview.png", "docs/screenshots/shortcuts.png",
                   "docs/screenshots/ru/overview.png", "docs/screenshots/ru/shortcuts.png"],
     "forge-deck": [
+        "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md",
+        "docs/guide.md", "docs/guide.ru.md", "docs/roadmap.md",
+        "docs/research.md", "docs/integrations.md", "docs/distribution.md",
+        "docs/adr/0003-session-and-review.md", "docs/releases/v0.4.0.md",
+        "docs/screenshots/tour/demo.cast", "docs/brand/mark.svg",
+        *["docs/screenshots/tour/" + name + ".png" for name in (
+            "actions", "compact", "daylight", "diff", "inbox", "inline", "issue",
+            "issues", "log", "pipelines", "releases", "repositories", "review", "split", "workspace"
+        )],
         "docs/adr/0001-terminal-and-authentication.md", "docs/adr/0002-multiple-forges.md",
         "docs/screenshots/projects.png", "docs/screenshots/pipelines.png", "docs/screenshots/settings.png",
         "docs/screenshots/github/projects.png", "docs/screenshots/github/pipelines.png", "docs/screenshots/github/settings.png",
@@ -68,9 +78,16 @@ def package(root, meta, target, tag, commit, output):
             raise ValueError("Binary is not executable: " + str(path))
     output.mkdir(parents=True, exist_ok=True)
     archive = output / (name + ".tar.gz")
-    with tarfile.open(archive, "w:gz", dereference=False) as bundle:
+    # Avoid recording local user/group names, checkout times or gzip filenames.
+    with archive.open("wb") as raw, \
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed, \
+            tarfile.open(fileobj=compressed, mode="w") as bundle:
         for path, item, _ in files:
-            bundle.add(path, arcname=name + "/" + item, recursive=False)
+            member = tarfile.TarInfo(name + "/" + item)
+            member.size = path.stat().st_size
+            member.mode = 0o755 if item in meta["bins"] else 0o644
+            with path.open("rb") as source:
+                bundle.addfile(member, source)
         info = json.dumps({"commit": commit, "target": target, "version": meta["version"]}, sort_keys=True).encode() + b"\n"
         entry = tarfile.TarInfo(name + "/BUILDINFO.json")
         entry.size = len(info)

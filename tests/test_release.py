@@ -58,6 +58,14 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(info, {"commit": self.commit, "target": self.target, "version": "0.3.0"})
         release.inspect_archive(self.meta, self.target, archive, "v0.3.0", self.commit)
 
+    def test_packaging_does_not_depend_on_checkout_times_or_file_modes(self):
+        before = self.package().read_bytes()
+        readme = self.root / "README.md"
+        readme.chmod(0o600)
+        import os
+        os.utime(readme, (100, 100))
+        self.assertEqual(self.package().read_bytes(), before)
+
     def test_invalid_tag_target_missing_docs_and_symlinks_are_rejected(self):
         with self.assertRaises(ValueError):
             self.package(tag="v9.0.0")

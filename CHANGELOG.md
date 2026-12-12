@@ -1,5 +1,14 @@
 # Changelog / История изменений
 
+## 0.4.0 — Unreleased / В разработке
+
+- Search commands and recent projects with `w`, read assigned issues and inbox items, inspect commits and release notes.
+- Compare numbered hunks side by side, read inline feedback and draft a general comment. F2 checks the destination, F4 confirms publication. One draft lives in memory.
+- Use `--read-only`, `--doctor --json` and four palettes. Ignore late replies and clear obsolete pages. [Scope and checks](docs/releases/v0.4.0.md).
+- Клавиша `w` открывает поиск команд и недавних проектов. Добавлены задачи, входящие, история коммитов и описания релизов.
+- Появились сравнение в двух столбцах, номера строк, комментарии к коду и редактор общего комментария. F2 проверяет адресата, F4 подтверждает публикацию. Один черновик хранится в памяти.
+- Добавлены режим чтения, диагностика в JSON и четыре палитры. Старые ответы и строки с предыдущей страницы больше не подменяют данные.
+
 ## 0.3.0 — 2026-10-28
 
 ### English

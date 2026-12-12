@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/IgorKramar/forge-deck"
 readme = "README.md"
 keywords = ["github", "gitlab", "tui", "terminal", "ratatui"]
-include = ["src/**/*.rs", "tests/*.rs", "tests/*.py", "scripts/*.py", "docs/adr/*.md", "docs/releases/*.md", "docs/screenshots/**", "docs/guide*.md", "Cargo.toml", "Cargo.lock", "README*.md", "LICENSE", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md"]
+include = ["/src/**/*.rs", "/tests/*.rs", "/tests/*.py", "/scripts/*.py", "/docs/adr/*.md", "/docs/releases/*.md", "/docs/screenshots/**", "/docs/guide*.md", "/docs/brand/*.svg", "/docs/research.md", "/docs/integrations.md", "/docs/distribution.md", "/docs/roadmap.md", "/Cargo.toml", "/Cargo.lock", "/README*.md", "/LICENSE", "/CHANGELOG.md", "/SECURITY.md", "/CONTRIBUTING.md", "/CODE_OF_CONDUCT.md"]
 categories = ["command-line-utilities", "development-tools"]
 
 [lib]
