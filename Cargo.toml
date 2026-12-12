@@ -1,6 +1,6 @@
 [package]
 name = "forge-deck"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 authors = ["Igor Kramar <i@ikramar.ru>"]
 description = "A terminal workspace for GitHub and GitLab"
@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/IgorKramar/forge-deck"
 readme = "README.md"
 keywords = ["github", "gitlab", "tui", "terminal", "ratatui"]
+include = ["src/**/*.rs", "tests/*.rs", "tests/*.py", "scripts/*.py", "docs/adr/*.md", "docs/releases/*.md", "docs/screenshots/**", "docs/guide*.md", "Cargo.toml", "Cargo.lock", "README*.md", "LICENSE", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md"]
 categories = ["command-line-utilities", "development-tools"]
 
 [lib]

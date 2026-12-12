@@ -1,7 +1,9 @@
 use crate::feed::Feed;
 use crate::{
     i18n::Language,
+    issues,
     model::{ApiError, Method, Request, Response, encode},
+    provider::Provider,
 };
 use serde_json::{Value, json};
 
@@ -12,9 +14,11 @@ pub(crate) fn route(endpoint: &str) -> (&'static str, Option<&'static str>) {
         ["search", "issues"] => ("pull", Some("items")),
         ["search", "repositories"] => ("repo", Some("items")),
         ["user", "orgs"] => ("org", None),
+        ["issues"] => ("issue", None),
         ["repos", _, _, rest @ ..] => match rest {
             ["contents", ..] => ("file", None),
             ["branches", ..] => ("branch", None),
+            ["issues"] | ["issues", _] => ("issue", None),
             ["pulls"] => ("pull", None),
             ["pulls", _] => ("pull_detail", None),
             ["pulls", _, "files"] => ("diff", None),
@@ -114,6 +118,11 @@ fn normalize_row(kind: &str, path: &str, value: &mut Value) {
                     .collect::<String>()
                     .into();
             }
+        }
+        "issue" => {
+            copy(value, "iid", "number");
+            copy(value, "description", "body");
+            value["author"] = json!({"username":value.pointer("/user/login")});
         }
         "pull" | "pull_detail" => {
             copy(value, "iid", "number");
@@ -302,6 +311,15 @@ impl GitHubDemo {
                     crate::provider::Provider::Github,
                     self.language,
                 ),
+                ["issues"] => {
+                    let rows = self
+                        .repositories
+                        .iter()
+                        .flat_map(|repo| issues::demo(repo, self.language, Provider::Github))
+                        .filter(|row| row["assignees"][0]["login"] == "demo")
+                        .collect();
+                    Value::Array(page(rows, query))
+                }
                 ["user"] => json!({"login":"demo"}),
                 ["user", "repos"] => Value::Array(page(self.repositories.clone(), query)),
                 ["user", "orgs"] => Value::Array(page(
@@ -387,11 +405,28 @@ impl GitHubDemo {
                             ],
                             query,
                         )),
+                        ["issues"] => Value::Array(page(
+                            issues::demo(&repo, self.language, Provider::Github),
+                            query,
+                        )),
+                        ["issues", iid] => issues::demo(&repo, self.language, Provider::Github)
+                            .into_iter()
+                            .find(|row| row["number"].as_u64() == iid.parse().ok())
+                            .ok_or_else(not_found)?,
+                        ["issues", "17" | "19", "comments"]
+                            if matches!(*name, "api-gateway" | "web-console") =>
+                        {
+                            Value::Array(page(
+                                vec![issues::demo_comment(self.language, Provider::Github)],
+                                query,
+                            ))
+                        }
                         ["pulls"] => Value::Array(page(vec![self.pull(name)], query)),
                         ["pulls", "42"] => self.pull(name),
                         ["pulls", "42", "files"] => Value::Array(page(
                             vec![
-                                json!({"filename":"src/main.rs","patch":"@@ -1,1 +1,2 @@\n fn main() {\n+    println!(\"Forge Deck\");","status":"modified"}),
+                                json!({"filename":"src/main.rs","patch":crate::demo::RETRY_PATCH,"status":"modified"}),
+                                json!({"previous_filename":"tests/client.rs","filename":"tests/retry.rs","status":"renamed","patch":crate::demo::RETRY_TEST}),
                             ],
                             query,
                         )),
@@ -401,7 +436,12 @@ impl GitHubDemo {
                             ],
                             query,
                         )),
-                        ["pulls", "42", "comments"] => Value::Array(Vec::new()),
+                        ["pulls", "42", "comments"] => Value::Array(page(
+                            vec![
+                                json!({"id":85,"body":self.language.text("Should this be configurable per peer?","Можно задать тайм-аут отдельно для каждого узла?"),"path":"src/main.rs","line":13,"side":"RIGHT","commit_id":"7f3a91cb812db72aaa45b65f4c213930b25ea321","user":{"login":"alex"},"created_at":"2026-10-27T09:30:00Z"}),
+                            ],
+                            query,
+                        )),
                         ["actions", "runs"] => {
                             json!({"workflow_runs":page(self.runs.iter().filter(|r|r["_demo_repository"]==*name).cloned().collect(),query)})
                         }
@@ -505,7 +545,7 @@ impl GitHubDemo {
             .find(|repo| repo["name"] == repository)
             .cloned()
             .unwrap_or(Value::Null);
-        json!({"id":501,"number":42,"title":self.language.text("Refine upstream retries","Уточнить повторы запросов к upstream"),"body":self.language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy","Ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"open","draft":false,"head":{"ref":"feat/retry-budget"},"base":{"ref":"main","repo":repo},"user":{"login":"demo"},"labels":[{"name":"backend"},{"name":"review"}],"html_url":format!("https://github.com/demo/{repository}/pull/42"),"repository_url":format!("https://api.github.com/repos/demo/{repository}"),"created_at":"2026-10-28T01:30:00Z","updated_at":"2026-10-28T02:30:00Z"})
+        json!({"id":501,"number":42,"title":self.language.text("Refine upstream retries","Уточнить повторы запросов к upstream"),"body":self.language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy","Ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"open","draft":false,"requested_reviewers":[{"login":"alex"}],"mergeable":true,"head":{"sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321","ref":"feat/retry-budget"},"base":{"ref":"main","repo":repo},"user":{"login":"demo"},"labels":[{"name":"backend"},{"name":"review"}],"html_url":format!("https://github.com/demo/{repository}/pull/42"),"repository_url":format!("https://api.github.com/repos/demo/{repository}"),"created_at":"2026-10-28T01:30:00Z","updated_at":"2026-10-28T02:30:00Z"})
     }
 }
 fn page(mut values: Vec<Value>, query: &str) -> Vec<Value> {

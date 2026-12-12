@@ -21,6 +21,7 @@ pub struct Api {
     language: Language,
     provider: Provider,
     github_demo: Option<GitHubDemo>,
+    replies: crate::comment::DemoReplies,
     viewer: Option<String>,
     host: String,
     demo: Option<Demo>,
@@ -54,6 +55,7 @@ impl Api {
             provider,
             github_demo: (demo && provider == Provider::Github).then(|| GitHubDemo::new(language)),
             viewer: None,
+            replies: Default::default(),
             host: host.to_owned(),
             demo: (demo && provider == Provider::Gitlab).then(|| Demo::new(language)),
             program: provider.cli().into(),
@@ -98,10 +100,16 @@ impl Api {
             return Err(error("Запрос отменён", false));
         }
         if let Some(demo) = &mut self.demo {
-            return demo.execute(request).map(clean_response);
+            return self
+                .replies
+                .execute(request, |r| demo.execute(r), self.language)
+                .map(clean_response);
         }
         if let Some(demo) = &mut self.github_demo {
-            return demo.execute(request).map(clean_response);
+            return self
+                .replies
+                .execute(request, |r| demo.execute(r), self.language)
+                .map(clean_response);
         }
         if self.provider == Provider::Github
             && let Request::Json { endpoint, .. } = request
@@ -507,8 +515,20 @@ fn scope_cli(cmd: &mut Command, provider: Provider, host: &str) {
         Provider::Github => "GH_HOST",
         Provider::Gitlab => "GITLAB_HOST",
     };
-    let bound = std::env::var(host_var).unwrap_or_else(|_| provider.default_host().to_owned());
-    if provider != Provider::Gitlab || !bound.eq_ignore_ascii_case(host) {
+    let explicit = std::env::var_os(host_var);
+    let ambiguous = explicit.is_none()
+        && [
+            "GITLAB_URI",
+            "GITLAB_URL",
+            "GITLAB_API_HOST",
+            "CI_SERVER_HOST",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some());
+    let bound = explicit
+        .as_deref()
+        .map_or(provider.default_host(), |s| s.to_str().unwrap_or(""));
+    if provider != Provider::Gitlab || ambiguous || !bound.eq_ignore_ascii_case(host) {
         for name in [
             "GITLAB_TOKEN",
             "GITLAB_ACCESS_TOKEN",
@@ -604,7 +624,11 @@ fn classify_error(stderr: &[u8], mutation: bool) -> ApiError {
         .into_iter()
         .find(|c| status(&c.to_string()));
     ApiError {
-        http_status: failure.http_status.or(code),
+        http_status: if code == Some(403) && message.contains("rate limit") {
+            Some(429)
+        } else {
+            failure.http_status.or(code)
+        },
         ..failure
     }
 }
@@ -772,6 +796,37 @@ mod tests {
     }
 
     #[test]
+    fn comments_use_json_stdin_on_both_forges() {
+        let fake = FakeCli::new(
+            r#"import json,sys
+assert sys.argv[sys.argv.index('--method')+1]=='POST'
+assert sys.argv[sys.argv.index('--input')+1]=='-'
+assert not any('draft-marker' in arg for arg in sys.argv)
+assert sys.argv[-1] in ['repos/example/deck/issues/42/comments','projects/101/merge_requests/42/notes']
+data=json.load(sys.stdin)
+assert data == {'body':'draft-marker\n東京'}
+print(json.dumps({'id':123,'body':data['body']}))
+"#,
+        );
+        for (provider, path) in [
+            (Provider::Github, "repos/example/deck/issues/42/comments"),
+            (Provider::Gitlab, "projects/101/merge_requests/42/notes"),
+        ] {
+            let mut api = Api::new_for("test.example.org", false, Language::En, provider).unwrap();
+            api.program = fake.path.clone();
+            let request = Request::Json {
+                method: Method::Post,
+                endpoint: path.into(),
+                body: Some(json!({"body":"draft-marker\n東京"})),
+            };
+            let response = api.execute(&request, &AtomicBool::new(false)).unwrap();
+            assert!(
+                matches!(response,Response::Json(v) if v["id"]==123 && v["body"]=="draft-marker\n東京")
+            );
+        }
+    }
+
+    #[test]
     fn github_native_contract_and_empty_mutation_use_the_hardened_transport() {
         let fake = FakeCli::new(
             "import json,sys\nassert 'Accept: application/vnd.github+json' in sys.argv\nassert 'X-GitHub-Api-Version: 2022-11-28' in sys.argv\nif 'PATCH' in sys.argv:\n assert json.load(sys.stdin)=={'description':'Моё описание'}\n assert 'Моё описание' not in sys.argv\nelif 'POST' in sys.argv:\n assert sys.argv[-1].endswith('/rerun')\nelse:\n print(json.dumps([{'id':101,'name':'deck','full_name':'demo/deck','html_url':'https://github.com/demo/deck','updated_at':'2026-10-28','private':False}]))",
@@ -908,6 +963,12 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.message.contains("429"));
+        assert_eq!(
+            api.execute(&Request::Projects(vec![1, 2]), &AtomicBool::new(false))
+                .unwrap_err()
+                .http_status,
+            Some(429)
+        );
         assert!(!error.message.contains("SECRET"));
         assert!(!error.uncertain);
         let incomplete = FakeCli::new("print('{\"items\":[],\"incomplete_results\":true}')");

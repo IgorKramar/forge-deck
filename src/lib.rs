@@ -1,12 +1,16 @@
 pub mod api;
 pub mod app;
+mod comment;
 pub mod config;
 pub mod demo;
+mod diff;
 pub mod feed;
 pub(crate) mod github;
 pub mod i18n;
+mod issues;
 pub mod model;
 pub mod provider;
+mod review;
 pub mod theme;
 pub mod ui;
 pub mod workspace;

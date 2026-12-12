@@ -52,5 +52,22 @@ print('[]')
             assert!(result.status.success(), "{provider} {server}");
         }
     }
+    for key in [
+        "GITLAB_URI",
+        "GITLAB_URL",
+        "GITLAB_API_HOST",
+        "CI_SERVER_HOST",
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_forge-deck"))
+            .env_clear()
+            .env("HOME", &dir)
+            .env("PATH", &dir)
+            .env("GITLAB_TOKEN", "placeholder")
+            .env(key, "different.example.org")
+            .args(["--provider", "gitlab", "--check"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{key}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }

@@ -1,5 +1,7 @@
+mod comment;
+mod diff;
 use crate::model::{Focus, Popup, SettingKind, State, View, number, string, value_label};
-use crate::{i18n::Language, provider::Provider};
+use crate::{i18n::Language, issues, provider::Provider};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -203,7 +205,19 @@ fn tabs(frame: &mut Frame, area: Rect, state: &State) {
             },
             matches!(
                 current,
-                View::MergeRequests | View::MrDetails | View::MrDiff | View::MrNotes
+                View::MergeRequests
+                    | View::MrDetails
+                    | View::MrDiff
+                    | View::MrNotes
+                    | View::ReviewComments
+            ),
+        ),
+        (
+            "i",
+            language.text("Issues", "Задачи"),
+            matches!(
+                current,
+                View::Issues | View::IssueDetails | View::IssueComments
             ),
         ),
         (
@@ -223,12 +237,15 @@ fn tabs(frame: &mut Frame, area: Rect, state: &State) {
     ];
     let mut spans = Vec::new();
     for (key, label, selected) in items {
+        if key == "i" && !issues::enabled(state) {
+            continue;
+        }
         spans.push(Span::styled(
             format!(" {key} "),
             if selected { bold(BLUE) } else { fg(MUTED) },
         ));
         spans.push(Span::styled(
-            format!("{label}   "),
+            format!("{label}{}", if area.width < 90 { " " } else { "   " }),
             if selected { fg(BLUE) } else { fg(SOFT) },
         ));
     }
@@ -236,9 +253,10 @@ fn tabs(frame: &mut Frame, area: Rect, state: &State) {
 }
 
 fn workspace(frame: &mut Frame, area: Rect, state: &State) {
-    let show_sidebar = area.width >= 136 || state.focus == Focus::Sidebar;
+    let auto_panels = area.width >= 136 && state.context.view != View::MrDiff;
+    let show_sidebar = auto_panels || state.focus == Focus::Sidebar;
     let show_details = state.focus == Focus::Details
-        || (area.width >= 136 && !matches!(state.context.view, View::Overview));
+        || (auto_panels && !matches!(state.context.view, View::Overview));
     let sizes = [
         Constraint::Length(if show_sidebar { 26 } else { 0 }),
         Constraint::Length(u16::from(show_sidebar)),
@@ -287,6 +305,7 @@ fn sidebar(frame: &mut Frame, area: Rect, state: &State) {
         },
         language.text("*  Favorites", "*  Избранное"),
         language.text("=  Server", "=  Сервер"),
+        language.text("4  My issues", "4  Мои задачи"),
     ];
     let mut lines = vec![
         Line::styled(language.text("WORKSPACE", "ПРОСТРАНСТВО"), fg(MUTED)),
@@ -327,7 +346,7 @@ fn sidebar(frame: &mut Frame, area: Rect, state: &State) {
                 fg(MUTED),
             ),
             Line::styled(
-                language.text("1 / 2 / 3 — sections", "1 / 2 / 3 — разделы"),
+                language.text("1/2/3/4 — sections", "1/2/3/4 — разделы"),
                 fg(MUTED),
             ),
         ]);
@@ -339,7 +358,11 @@ fn list_view(frame: &mut Frame, area: Rect, state: &State) {
     let language = state.language;
     let title = format!(
         " {}  {} ",
-        state.title(state.context.view),
+        if state.context.view == View::Issues && state.context.project.is_none() {
+            language.text("Open issues assigned to me", "Мои открытые задачи")
+        } else {
+            state.title(state.context.view)
+        },
         state.rows.len()
     );
     let block = panel(title, state.focus == Focus::Main);
@@ -355,7 +378,7 @@ fn list_view(frame: &mut Frame, area: Rect, state: &State) {
     ])
     .split(inner);
     let query = if state.context.query.is_empty() {
-        language.text("/  / — search", "/  / — поиск").into()
+        language.text("/  Search", "/  Поиск").into()
     } else {
         format!("/  {}", state.context.query)
     };
@@ -440,6 +463,11 @@ fn table_columns(
             },
             language.text("VISIBILITY", "ДОСТУП"),
             "ID",
+        ),
+        View::Issues => (
+            language.text("ISSUE", "ЗАДАЧА"),
+            language.text("ASSIGNEES", "ИСПОЛНИТЕЛИ"),
+            language.text("UPDATED", "ОБНОВЛЕНА"),
         ),
         View::MergeRequests => (
             if provider == Provider::Github {
@@ -536,6 +564,18 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
             string(row, "visibility").to_owned(),
             number(row, "id").to_string(),
         ),
+        View::Issues => (
+            format!("#{}  {}", number(row, "iid"), string(row, "title")),
+            if state.context.project.is_some() {
+                issues::names(row, "labels")
+            } else {
+                issues::project(row, state.provider)
+                    .map(|p| string(&p, "path_with_namespace").to_owned())
+                    .unwrap_or_default()
+            },
+            issues::names(row, "assignees"),
+            date(string(row, "updated_at")),
+        ),
         View::MergeRequests => (
             format!(
                 "{}{}  {}",
@@ -559,7 +599,16 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
                 .to_owned(),
         ),
         View::Pipelines => (
-            format!("#{}  {}", number(row, "id"), string(row, "ref")),
+            if state.provider == Provider::Github {
+                format!(
+                    "#{}  {}  /  {}",
+                    number(row, "id"),
+                    string(row, "name"),
+                    string(row, "ref")
+                )
+            } else {
+                format!("#{}  {}", number(row, "id"), string(row, "ref"))
+            },
             short(string(row, "sha"), 8),
             string(row, "status").into(),
             if state.provider == Provider::Github {
@@ -638,6 +687,7 @@ fn table_cells<'a>(row: &'a Value, view: View, compact: bool, state: &State) -> 
         ),
     };
     let label = match status.as_str() {
+        _ if view == View::Issues => status.clone(),
         "success" | "passed" => format!("✓ {status}"),
         "failed" => format!("! {status}"),
         "running" => format!("o {status}"),
@@ -674,6 +724,17 @@ fn empty(frame: &mut Frame, area: Rect, state: &State) {
             language.text(
                 "F5 — retry reading · H — change server",
                 "F5 — повторить чтение · H — сменить сервер",
+            ),
+        )
+    } else if state.context.view == View::Issues && state.provider == Provider::Github {
+        (
+            language.text(
+                "No matching issues on this page",
+                "На странице нет подходящих задач",
+            ),
+            language.text(
+                "PRs are hidden · [ / ] change page · / filter",
+                "PR скрыты · [ / ] перелистнуть · / фильтр",
             ),
         )
     } else if state.context.view == View::Favorites {
@@ -766,6 +827,10 @@ fn overview(frame: &mut Frame, area: Rect, state: &State) {
 fn text_view(frame: &mut Frame, area: Rect, state: &State) {
     let language = state.language;
     let title = match state.context.view {
+        View::IssueDetails | View::IssueComments => state
+            .context
+            .issue
+            .map(|iid| format!(" #{iid} · {} ", state.title(state.context.view))),
         View::Trace => state.context.job.as_ref().map(|v| {
             crate::tr!(
                 language,
@@ -780,22 +845,35 @@ fn text_view(frame: &mut Frame, area: Rect, state: &State) {
             .file
             .as_ref()
             .map(|v| format!(" - {} ", string(v, "path"))),
-        View::MrDetails | View::MrDiff | View::MrNotes => state.context.mr.as_ref().map(|v| {
-            format!(
-                " {}{} · {} ",
-                state.provider.mr_prefix(),
-                number(v, "iid"),
-                state.title(state.context.view)
-            )
-        }),
+        View::MrDetails | View::MrDiff | View::MrNotes | View::ReviewComments => {
+            state.context.mr.as_ref().map(|v| {
+                format!(
+                    " {}{} · {} ",
+                    state.provider.mr_prefix(),
+                    number(v, "iid"),
+                    state.title(state.context.view)
+                )
+            })
+        }
         _ => None,
     }
     .unwrap_or_else(|| format!(" {} ", state.title(state.context.view)));
+    let title = if state.context.view == View::MrDiff
+        && let Some(file) = state.rows.get(state.diff.file_at(state.scroll))
+    {
+        format!("{title}· {} ", crate::diff::path(file, "new_path"))
+    } else {
+        title
+    };
     let block = panel(title, state.focus == Focus::Main);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if state.text.is_empty() {
         empty(frame, inner, state);
+        return;
+    }
+    if state.context.view == View::MrDiff && !state.diff.rows.is_empty() {
+        diff::draw(frame, inner, state);
         return;
     }
     let query = state.context.query.to_lowercase();
@@ -805,19 +883,7 @@ fn text_view(frame: &mut Frame, area: Rect, state: &State) {
         .skip(usize::from(state.scroll))
         .take(usize::from(inner.height))
         .map(|line| {
-            let color = if state.context.view == View::MrDiff {
-                if line.starts_with("+++") || line.starts_with("---") {
-                    BLUE
-                } else if line.starts_with('+') {
-                    GREEN
-                } else if line.starts_with('-') {
-                    RED
-                } else if line.starts_with("@@") {
-                    PURPLE
-                } else {
-                    SOFT
-                }
-            } else if line.contains("error:") || line.contains("FAILED") {
+            let color = if line.contains("error:") || line.contains("FAILED") {
                 RED
             } else if line.contains("passed") || line.contains("Finished") {
                 GREEN
@@ -958,9 +1024,14 @@ fn details(frame: &mut Frame, area: Rect, state: &State) {
         ]);
         lines
     } else if let Some(row) = match state.context.view {
+        View::Issues | View::Feed(_) => state.selected(),
+        View::IssueDetails => state.object.is_object().then_some(&state.object),
+        View::IssueComments => state.context.project.as_ref(),
         View::Trace => state.context.job.as_ref(),
         View::File => state.context.file.as_ref(),
-        View::MrDetails | View::MrDiff | View::MrNotes => state.context.mr.as_ref(),
+        View::MrDetails | View::MrDiff | View::MrNotes | View::ReviewComments => {
+            state.context.mr.as_ref()
+        }
         _ => state.selected().or(state.context.project.as_ref()),
     } {
         match state.context.view {
@@ -977,10 +1048,33 @@ fn details(frame: &mut Frame, area: Rect, state: &State) {
                     fg(MUTED),
                 ),
             ],
+            View::Issues | View::IssueDetails => vec![
+                Line::styled(
+                    format!("#{} {}", number(row, "iid"), string(row, "title")),
+                    bold(BLUE),
+                ),
+                Line::from(""),
+                fact(
+                    language.text("Author", "Автор"),
+                    string(&row["author"], "username"),
+                ),
+                fact(
+                    language.text("Labels", "Метки"),
+                    &issues::names(row, "labels"),
+                ),
+                fact(
+                    language.text("Milestone", "Этап"),
+                    string(&row["milestone"], "title"),
+                ),
+                Line::from(""),
+                Line::from(short(string(row, "description"), 320)),
+            ],
             View::Pipelines | View::Jobs | View::Trace => ci_preview(row, state),
-            View::MergeRequests | View::MrDetails | View::MrDiff | View::MrNotes => {
-                mr_preview(row, language, state.provider)
-            }
+            View::MergeRequests
+            | View::MrDetails
+            | View::MrDiff
+            | View::MrNotes
+            | View::ReviewComments => mr_preview(row, language, state.provider),
             View::Repository | View::File => vec![
                 Line::styled(string(row, "name").to_owned(), bold(BLUE)),
                 Line::from(""),
@@ -1209,9 +1303,33 @@ fn footer(frame: &mut Frame, area: Rect, state: &State) {
             "Read-only   j/k select   R refresh   Esc back",
             "Только чтение   j/k выбор   R обновить   Esc назад",
         ),
+        View::Projects | View::Favorites if issues::enabled(state) => language.text(
+            "Enter open   i issues   / search   * favorite   n/N pages",
+            "Enter открыть   i задачи   / поиск   * избранное   n/N страницы",
+        ),
         View::Projects | View::Groups | View::Favorites => language.text(
             "Enter open   / search   * favorite   n/N pages",
             "Enter открыть   / поиск   * избранное   n/N страницы",
+        ),
+        View::Issues if state.provider == Provider::Github => language.text(
+            "Enter details   / filter page   [ ] pages   Esc back",
+            "Enter открыть   / фильтр страницы   [ ] страницы   Esc назад",
+        ),
+        View::Issues => language.text(
+            "Enter details   / search   [ ] pages   Esc back",
+            "Enter открыть   / поиск   [ ] страницы   Esc назад",
+        ),
+        View::IssueDetails => language.text(
+            "c comments   / search   n/N matches   Esc back",
+            "c комментарии   / поиск   n/N совпадения   Esc назад",
+        ),
+        View::IssueComments | View::MrNotes if crate::comment::available(state) => language.text(
+            "a comment   [ ] pages   / search   n/N matches   Esc back",
+            "a написать   [ ] страницы   / поиск   n/N совпадения   Esc назад",
+        ),
+        View::IssueComments => language.text(
+            "[ ] pages   / search   n/N matches   Esc back",
+            "[ ] страницы   / поиск   n/N совпадения   Esc назад",
         ),
         View::Pipelines => language.text(
             "Enter jobs   r retry   x cancel   n/N pages",
@@ -1229,10 +1347,15 @@ fn footer(frame: &mut Frame, area: Rect, state: &State) {
             "e / Enter edit   j/k field   Esc back",
             "e / Enter изменить   j/k поле   Esc назад",
         ),
-        View::MergeRequests | View::MrDetails | View::MrDiff | View::MrNotes => language.text(
-            "Enter details   d diff   c discussions   / search",
-            "Enter подробно   d дифф   c обсуждения   / поиск",
+        View::MrDiff => language.text(
+            "} / { files   J/K hunks   v split   / search   n/N matches   [ ] pages",
+            "} / { файлы   J/K блоки   v вид   / поиск   n/N совпадения   [ ] страницы",
         ),
+        View::MergeRequests | View::MrDetails | View::MrNotes | View::ReviewComments => language
+            .text(
+                "Enter details   d diff   c comments   u code review   / search",
+                "Enter подробно   d дифф   c комментарии   u ревью   / поиск",
+            ),
         View::Trace | View::File => language.text(
             "j/k ↑↓ scroll   ←→ horizontal   / search   F5 refresh   Esc back",
             "j/k ↑↓ текст   ←→ по горизонтали   / поиск   F5 обновить   Esc назад",
@@ -1252,7 +1375,7 @@ fn footer(frame: &mut Frame, area: Rect, state: &State) {
             Line::styled(
                 language.text(
                     "w workspace   Tab focus   G forge   H host   L en/ru   ? help   q quit",
-                    "w команды   Tab фокус   G платформа   H сервер   L en/ru   ? помощь   q выход",
+                    "w команды  Tab фокус  G платформа  H сервер  L en/ru  ? помощь  q выход",
                 ),
                 fg(MUTED),
             ),
@@ -1290,7 +1413,11 @@ fn status_line(frame: &mut Frame, area: Rect, state: &State) {
 fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: &State) {
     let language = state.language;
     let (width, height) = match popup {
-        Popup::Workspace { .. } => (92, 28),
+        Popup::Workspace { .. } => (
+            92,
+            (crate::workspace::commands(state, "").len() as u16 + 9).min(30),
+        ),
+        Popup::Comment => (104, area.height.saturating_sub(2)),
         Popup::Reader { .. } => (98, area.height.saturating_sub(4)),
         Popup::Help => (90, 34),
         Popup::Input { .. } => (85, 10),
@@ -1303,6 +1430,7 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
     );
     frame.render_widget(Clear, popup_area);
     let title = match popup {
+        Popup::Comment => language.text(" Comment ", " Комментарий "),
         Popup::Workspace { .. } => language.text(
             " Forge Deck  /  Workspace ",
             " Forge Deck  /  Рабочее пространство ",
@@ -1315,6 +1443,7 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
     match popup {
+        Popup::Comment => comment::draw(frame, inner, state),
         Popup::Workspace { query, selected } => {
             let sections = Layout::vertical([
                 Constraint::Length(2),
@@ -1460,6 +1589,18 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
                     },
                 ),
                 language.text(
+                    "4 / i            assigned issues / project issues",
+                    "4 / i            мои задачи / задачи проекта",
+                ),
+                language.text(
+                    "a in comments    write · F2 preview · F4 publish",
+                    "a в обсуждении   написать · F2 просмотр · F4 отправить",
+                ),
+                language.text(
+                    "c in an issue    read comments",
+                    "c в задаче       читать комментарии",
+                ),
+                language.text(
                     "p / b / s        CI / branches / project settings",
                     "p / b / s        CI / ветки / настройки проекта",
                 ),
@@ -1478,6 +1619,18 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
                 language.text(
                     "n / N, [ / ]     pages; n/N in text — next/previous match",
                     "n / N, [ / ]     страницы; в тексте n/N — поиск далее/назад",
+                ),
+                language.text(
+                    "} / {, J / K     next/previous file or hunk on this page",
+                    "} / {, J / K     следующий/предыдущий файл или блок на странице",
+                ),
+                language.text(
+                    "u                read review comments and discussions",
+                    "u                комментарии к коду и обсуждения",
+                ),
+                language.text(
+                    "v                split diff at 110+ terminal columns",
+                    "v                два столбца при ширине окна от 110 символов",
                 ),
                 language.text(
                     if state.provider == Provider::Github {
@@ -1540,6 +1693,7 @@ fn popup_draw(frame: &mut Frame, area: Rect, popup: &Popup, scroll: u16, state: 
                             !state.read_only
                                 || !line.starts_with("r / x")
                                     && !line.starts_with("e  ")
+                                    && !line.starts_with("a ")
                                     && !line.starts_with("Enter / y")
                         })
                         .map(Line::from)
@@ -1767,6 +1921,9 @@ mod tests {
                 View::Overview,
                 View::Repository,
                 View::File,
+                View::Issues,
+                View::IssueDetails,
+                View::IssueComments,
                 View::MergeRequests,
                 View::MrDetails,
                 View::MrDiff,

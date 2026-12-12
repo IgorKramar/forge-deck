@@ -103,3 +103,34 @@ fn legacy_command_launches_the_same_version() {
             .contains(env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[test]
+fn doctor_has_a_stable_json_contract_without_loading_provider_tools() {
+    let root = std::env::temp_dir().join(format!("deck-doctor-{}", std::process::id()));
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_forge-deck"))
+            .env_clear()
+            .env("HOME", &root)
+            .env("PATH", "")
+            .args(["--provider", "github", "--doctor", "--json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let demo = run(&["--demo"]);
+    assert!(demo.status.success() && demo.stderr.is_empty());
+    let row: serde_json::Value = serde_json::from_slice(&demo.stdout).unwrap();
+    assert_eq!(
+        row,
+        serde_json::json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"ok":true,"provider":"github","host":"github.example.org","demo":true,"projects_on_first_page":3})
+    );
+    let fail = run(&["--host", "localhost"]);
+    assert_eq!(fail.status.code(), Some(1));
+    assert!(!fail.stderr.is_empty());
+    let row: serde_json::Value = serde_json::from_slice(&fail.stdout).unwrap();
+    assert_eq!(
+        row,
+        serde_json::json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"ok":false})
+    );
+    assert!(!root.exists());
+}

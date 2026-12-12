@@ -13,10 +13,14 @@ pub enum View {
     Overview,
     Repository,
     File,
+    Issues,
+    IssueDetails,
+    IssueComments,
     MergeRequests,
     MrDetails,
     MrDiff,
     MrNotes,
+    ReviewComments,
     Pipelines,
     Jobs,
     Trace,
@@ -38,9 +42,13 @@ impl View {
             Self::Overview => language.text("Overview", "Обзор"),
             Self::Repository => language.text("Repository", "Репозиторий"),
             Self::File => language.text("File", "Файл"),
+            Self::Issues => language.text("Open issues", "Открытые задачи"),
+            Self::IssueDetails => language.text("Issue", "Задача"),
+            Self::IssueComments => language.text("Issue comments", "Комментарии к задаче"),
             Self::MergeRequests => "Merge requests",
             Self::MrDetails => "Merge request",
             Self::MrDiff => language.text("Diff", "Дифф"),
+            Self::ReviewComments => language.text("Code review", "Обсуждение кода"),
             Self::MrNotes => language.text("Discussions", "Обсуждения"),
             Self::Pipelines => language.text("Pipelines", "Пайплайны"),
             Self::Jobs => language.text("Jobs", "Джобы"),
@@ -53,7 +61,14 @@ impl View {
     pub fn is_text(self) -> bool {
         matches!(
             self,
-            Self::File | Self::MrDetails | Self::MrDiff | Self::MrNotes | Self::Trace
+            Self::File
+                | Self::IssueDetails
+                | Self::IssueComments
+                | Self::MrDetails
+                | Self::MrDiff
+                | Self::MrNotes
+                | Self::ReviewComments
+                | Self::Trace
         )
     }
 }
@@ -64,6 +79,8 @@ pub struct Context {
     pub project: Option<Value>,
     pub group: Option<Value>,
     pub pipeline: Option<Value>,
+    pub issue: Option<u64>,
+    pub issue_id: Option<u64>,
     pub mr: Option<Value>,
     pub job: Option<Value>,
     pub file: Option<Value>,
@@ -79,6 +96,8 @@ impl Default for Context {
             project: None,
             group: None,
             pipeline: None,
+            issue: None,
+            issue_id: None,
             mr: None,
             job: None,
             file: None,
@@ -188,6 +207,7 @@ pub enum InputPurpose {
 
 #[derive(Clone, Debug)]
 pub enum Popup {
+    Comment,
     Workspace {
         query: String,
         selected: usize,
@@ -223,12 +243,14 @@ pub struct State {
     pub selected: usize,
     pub scroll: u16,
     pub scroll_x: u16,
+    pub(crate) diff: crate::diff::Diff,
     pub focus: Focus,
     pub sidebar_selected: usize,
     pub loading: bool,
     pub status: String,
     pub error: Option<String>,
     pub popup: Option<Popup>,
+    pub(crate) draft: Option<crate::comment::Draft>,
     pub popup_scroll: u16,
     pub favorites: BTreeSet<u64>,
     pub tick: u64,
@@ -251,12 +273,14 @@ impl State {
             selected: 0,
             scroll: 0,
             scroll_x: 0,
+            diff: Default::default(),
             focus: Focus::Main,
             sidebar_selected: 0,
             loading: false,
             status: String::new(),
             error: None,
             popup: None,
+            draft: None,
             popup_scroll: 0,
             favorites: BTreeSet::new(),
             tick: 0,

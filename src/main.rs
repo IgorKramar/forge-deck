@@ -55,6 +55,18 @@ struct Args {
         help = "Check the connection by reading the first project page, then exit"
     )]
     check: bool,
+    #[arg(
+        long,
+        help = "Check CLI access to the selected host and report the active version",
+        conflicts_with = "check"
+    )]
+    doctor: bool,
+    #[arg(
+        long,
+        requires = "doctor",
+        help = "Print a versioned doctor report as JSON"
+    )]
+    json: bool,
 }
 
 struct Work {
@@ -105,16 +117,8 @@ fn effects(
                     cancel,
                 };
                 if sender.send(work).is_err() {
-                    app.cancel();
-                    app.state.error = Some(
-                        app.state
-                            .language
-                            .text(
-                                "The request worker has stopped",
-                                "Обработчик запросов завершился",
-                            )
-                            .into(),
-                    );
+                    let next = app.worker_lost(false);
+                    effects(app, next, sender, preferences);
                 }
             }
             Effect::SwitchProvider => {
@@ -200,21 +204,37 @@ fn run(app: &mut App, preferences: &mut Preferences) -> io::Result<()> {
     });
     let mut unknown_on_exit = false;
     let result = ratatui::run(|terminal| {
+        struct PasteGuard;
+        impl Drop for PasteGuard {
+            fn drop(&mut self) {
+                let _ = execute!(io::stdout(), DisableBracketedPaste);
+            }
+        }
+        let _paste = PasteGuard;
         execute!(io::stdout(), EnableBracketedPaste)?;
         let initial = app.refresh();
         effects(app, initial, &send_work, preferences);
         let mut redraw = true;
         let mut last_draw = std::time::Instant::now();
         loop {
-            while let Ok((id, result)) = receive_result.try_recv() {
-                let next = app.accept(id, result);
+            loop {
+                let next = match receive_result.try_recv() {
+                    Ok((id, result)) => app.accept(id, result),
+                    Err(mpsc::TryRecvError::Disconnected) if app.state.loading => {
+                        app.worker_lost(true)
+                    }
+                    Err(_) => break,
+                };
                 effects(app, next, &send_work, preferences);
                 redraw = true;
             }
             if redraw || (app.state.loading && last_draw.elapsed() >= Duration::from_millis(100)) {
                 last_draw = std::time::Instant::now();
                 app.state.tick = app.state.tick.wrapping_add(1);
-                terminal.draw(|frame| ui::draw(frame, &app.state))?;
+                terminal.draw(|frame| {
+                    app.resize(frame.area().width);
+                    ui::draw(frame, &app.state);
+                })?;
                 redraw = false;
             }
             if event::poll(Duration::from_millis(if app.state.loading {
@@ -224,6 +244,24 @@ fn run(app: &mut App, preferences: &mut Preferences) -> io::Result<()> {
             }))? {
                 redraw = true;
                 let next = match event::read()? {
+                    Event::Key(key)
+                        if matches!(
+                            key.code,
+                            event::KeyCode::F(4)
+                                | event::KeyCode::Enter
+                                | event::KeyCode::Char('y' | 'Y')
+                        ) && matches!(
+                            app.state.popup,
+                            Some(
+                                gitlab_deck::model::Popup::Confirm { .. }
+                                    | gitlab_deck::model::Popup::Comment
+                            )
+                        ) && !terminal
+                            .size()
+                            .is_ok_and(|size| size.width >= 80 && size.height >= 24) =>
+                    {
+                        Vec::new()
+                    }
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
                     Event::Paste(text) => {
                         app.paste(&text);
@@ -239,7 +277,6 @@ fn run(app: &mut App, preferences: &mut Preferences) -> io::Result<()> {
         }
         Ok(())
     });
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
     unknown_on_exit |= app.mutation_pending();
     app.cancel();
     drop(send_work);
@@ -293,7 +330,7 @@ fn main() {
         app.state.language = language;
         gitlab_deck::api::validate_host(&host)
             .map_err(|message| language.error_message(&message))?;
-        if args.check {
+        if args.check || args.doctor {
             let mut api =
                 Api::new_for(&host, args.demo, language, provider).map_err(|e| e.message)?;
             let response = api
@@ -311,6 +348,25 @@ fn main() {
                 .as_array()
                 .ok_or(language.text("Expected a project list", "Ожидался список проектов"))?
                 .len();
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"ok":true,"provider":provider.code(),"host":host,"demo":args.demo,"projects_on_first_page":count})
+                );
+                return Ok(());
+            }
+            if args.doctor {
+                println!(
+                    "Forge Deck {}  ·  {}  ·  {}",
+                    env!("CARGO_PKG_VERSION"),
+                    provider.name(),
+                    if args.demo {
+                        "offline demo"
+                    } else {
+                        provider.cli()
+                    }
+                );
+            }
             println!(
                 "{}",
                 gitlab_deck::tr!(
@@ -338,7 +394,16 @@ fn main() {
         run(&mut app, &mut preferences).map_err(|e| e.to_string())
     })();
     if let Err(error) = result {
-        eprintln!("Forge Deck: {}", error_language.error_message(&error));
+        if args.json {
+            println!(
+                "{}",
+                serde_json::json!({"schema":1,"version":env!("CARGO_PKG_VERSION"),"ok":false})
+            );
+        }
+        eprintln!(
+            "Forge Deck: {}",
+            gitlab_deck::api::sanitize_text(&error_language.error_message(&error))
+        );
         std::process::exit(1);
     }
 }

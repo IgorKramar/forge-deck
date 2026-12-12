@@ -1,11 +1,32 @@
 use crate::feed::Feed;
-use crate::i18n::Language;
 use crate::model::{ApiError, Method, Request, Response, SETTINGS, value_label};
+use crate::{i18n::Language, issues, provider::Provider};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub(crate) const RETRY_PATCH: &str = r#"@@ -12,4 +12,6 @@
+-const MAX_RETRIES: u8 = 8;
++const MAX_RETRIES: u8 = 3;
++const TIMEOUT_MS: u64 = 750;
+ /// Build a client for the selected peer.
+ fn connect(peer: &Peer) -> Client {
+-    Client::new(peer)
++    Client::new(peer)
++        .timeout(Duration::from_millis(TIMEOUT_MS))
+@@ -35,2 +37,3 @@ fn should_retry(attempt: u8, elapsed: Duration) -> bool {
+-    attempt < MAX_RETRIES
++    attempt < MAX_RETRIES
++        && elapsed < Duration::from_secs(3)
+ }"#;
+pub(crate) const RETRY_TEST: &str = r#"@@ -3,3 +3,4 @@
+ #[test]
+ fn budget_expires() {
++    assert!(!should_retry(3, Duration::ZERO));
+ }"#;
+
 pub(crate) struct Demo {
     language: Language,
+    content_language: Language,
     projects: Vec<Value>,
     groups: Vec<Value>,
     mrs: Vec<Value>,
@@ -51,7 +72,7 @@ impl Demo {
             json!({"id":2,"name":"Products","path":"products","full_path":"products","description":language.text("Product teams", "Продуктовые команды"),"visibility":"private","web_url":"https://gitlab.example.org/groups/products"}),
         ];
         let mrs = vec![
-            json!({"id":501,"iid":42,"project_id":101,"title":language.text("Refine upstream retries", "Уточнить повторы запросов к upstream"),"description":language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy", "Добавлен ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"opened","source_branch":"feat/retry-budget","target_branch":"main","draft":false,"merge_status":"can_be_merged","detailed_merge_status":"mergeable","author":{"name":"Igor Kramar","username":"ikramar"},"labels":["backend","review"],"created_at":"2026-10-27T08:10:00Z","updated_at":"2026-10-27T09:40:00Z","web_url":"https://gitlab.example.org/platform/core/api-gateway/-/merge_requests/42","changes_count":"2","head_pipeline":{"id":1842,"status":"success","ref":"feat/retry-budget"}}),
+            json!({"id":501,"iid":42,"project_id":101,"title":language.text("Refine upstream retries", "Уточнить повторы запросов к upstream"),"description":language.text("Add a bounded retry budget and timeout checks.\n\n## Checks\n- cargo test\n- cargo clippy", "Добавлен ограниченный бюджет повторов и проверка тайм-аутов.\n\n## Проверки\n- cargo test\n- cargo clippy"),"state":"opened","source_branch":"feat/retry-budget","target_branch":"main","draft":false,"merge_status":"can_be_merged","sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321","reviewers":[{"username":"alex"}],"detailed_merge_status":"mergeable","author":{"name":"Igor Kramar","username":"ikramar"},"labels":["backend","review"],"created_at":"2026-10-27T08:10:00Z","updated_at":"2026-10-27T09:40:00Z","web_url":"https://gitlab.example.org/platform/core/api-gateway/-/merge_requests/42","changes_count":"2","head_pipeline":{"id":1842,"status":"success","ref":"feat/retry-budget"}}),
             json!({"id":502,"iid":7,"project_id":102,"title":language.text("Add a service status page", "Добавить страницу состояния сервисов"),"description":language.text("Services, current status, and recent check history.", "Список сервисов, состояния и история последних проверок."),"state":"opened","source_branch":"feat/status-page","target_branch":"main","draft":true,"merge_status":"unchecked","author":{"name":"Alex","username":"alex"},"labels":["frontend"],"created_at":"2026-10-27T07:20:00Z","updated_at":"2026-10-27T09:30:00Z","web_url":"https://gitlab.example.org/products/console/web-console/-/merge_requests/7","head_pipeline":{"id":1843,"status":"running","ref":"feat/status-page"}}),
         ];
         let pipelines = vec![
@@ -70,6 +91,7 @@ impl Demo {
             })).collect();
         Self {
             language,
+            content_language: language,
             projects,
             groups,
             mrs,
@@ -120,7 +142,7 @@ impl Demo {
                 return Ok(Response::Json(crate::feed::demo(
                     Feed::Inbox,
                     crate::provider::Provider::Gitlab,
-                    self.language,
+                    self.content_language,
                 )));
             }
             if parts == ["projects"] {
@@ -128,6 +150,15 @@ impl Demo {
             }
             if parts == ["groups"] {
                 return list(self.groups.clone(), &params);
+            }
+            if parts == ["issues"] {
+                let rows = self
+                    .projects
+                    .iter()
+                    .flat_map(|p| issues::demo(p, self.content_language, Provider::Gitlab))
+                    .filter(|row| row["assignees"][0]["username"] == "demo")
+                    .collect();
+                return list(rows, &params);
             }
             if parts == ["merge_requests"] {
                 return list(self.mrs.clone(), &params);
@@ -163,13 +194,13 @@ impl Demo {
             (Method::Get, ["releases"]) if !text => Ok(Response::Json(crate::feed::demo(
                 Feed::Releases,
                 crate::provider::Provider::Gitlab,
-                self.language,
+                self.content_language,
             ))),
             (Method::Get, ["repository", "commits"]) if !text => {
                 Ok(Response::Json(crate::feed::demo(
                     Feed::Commits,
                     crate::provider::Provider::Gitlab,
-                    self.language,
+                    self.content_language,
                 )))
             }
             (Method::Put, []) if !text => {
@@ -238,6 +269,28 @@ impl Demo {
                     truncated: false,
                 })
             }
+            (Method::Get, ["issues"]) if !text => list(
+                issues::demo(&project, self.content_language, Provider::Gitlab),
+                &params,
+            ),
+            (Method::Get, ["issues", iid, tail @ ..]) if !text => {
+                let iid = identifier(iid)?;
+                let row = issues::demo(&project, self.content_language, Provider::Gitlab)
+                    .into_iter()
+                    .find(|row| row["iid"] == iid)
+                    .ok_or_else(not_found)?;
+                match *tail {
+                    [] => Ok(Response::Json(row)),
+                    ["notes"] => list(
+                        vec![issues::demo_comment(
+                            self.content_language,
+                            Provider::Gitlab,
+                        )],
+                        &params,
+                    ),
+                    _ => Err(not_found()),
+                }
+            }
             (Method::Get, ["merge_requests"]) if !text => list(
                 self.mrs
                     .iter()
@@ -259,9 +312,16 @@ impl Demo {
                     .ok_or_else(not_found)?;
                 match *tail {
                     [] => Ok(Response::Json(mr)),
+                    ["discussions"] => list(
+                        vec![
+                            json!({"id":"review1","notes":[{"id":603,"body":self.content_language.text("Should this be configurable per peer?","Можно задать тайм-аут отдельно для каждого узла?"),"position":{"new_path":"src/lib.rs","new_line":13,"head_sha":"7f3a91cb812db72aaa45b65f4c213930b25ea321"},"author":{"name":"Alex"},"resolvable":true,"resolved":false,"created_at":"2026-10-27T09:30:00Z"}]}),
+                        ],
+                        &params,
+                    ),
                     ["diffs"] => list(
                         vec![
-                            json!({"old_path":"src/lib.rs","new_path":"src/lib.rs","new_file":false,"renamed_file":false,"deleted_file":false,"collapsed":false,"too_large":false,"diff":self.language.text("@@ -1,3 +1,5 @@\n pub fn health() -> &'static str {\n-    \"starting\"\n+    \"ok\"\n }\n+\n+// Check the service through the shared route.\n", "@@ -1,3 +1,5 @@\n pub fn health() -> &'static str {\n-    \"starting\"\n+    \"ok\"\n }\n+\n+// Проверка сервиса проходит через общий маршрут.\n")}),
+                            json!({"old_path":"src/lib.rs","new_path":"src/lib.rs","diff":RETRY_PATCH}),
+                            json!({"old_path":"tests/client.rs","new_path":"tests/retry.rs","renamed_file":true,"diff":RETRY_TEST}),
                         ],
                         &params,
                     ),

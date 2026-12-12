@@ -280,3 +280,29 @@ fn workspace_scopes_recent_projects_and_intercepts_typing() {
     app.connect(Provider::Github, "github.example.org".into());
     assert!(app.state.recent.is_empty());
 }
+
+#[test]
+fn inline_comments_and_general_conversation_stay_separate() {
+    use gitlab_deck::provider::Provider;
+    for provider in [Provider::Gitlab, Provider::Github] {
+        let mut app = App::new(provider.demo_host().to_owned(), true);
+        app.state.provider = provider;
+        app.state.read_only = true;
+        let mut api = Api::new_for(&app.state.host, true, Language::En, provider).unwrap();
+        let init = app.refresh();
+        settle(&mut app, &mut api, init);
+        press(&mut app, &mut api, KeyCode::Char('m'));
+        press(&mut app, &mut api, KeyCode::Enter);
+        assert!(app.state.text.contains("Reviewers: alex"));
+        press(&mut app, &mut api, KeyCode::Char('u'));
+        assert!(app.state.text.contains("per peer?"));
+        assert!(app.state.text.contains("7f3a91cb"));
+        assert_eq!(
+            app.state.text.contains("[open]"),
+            provider == Provider::Gitlab
+        );
+        press(&mut app, &mut api, KeyCode::Char('c'));
+        assert_eq!(app.state.context.view, View::MrNotes);
+        assert!(!app.state.text.contains("per peer?"));
+    }
+}

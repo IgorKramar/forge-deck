@@ -1,5 +1,5 @@
 use crate::feed::Feed;
-use crate::{model::*, provider::Provider};
+use crate::{issues, model::*, provider::Provider};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
 use std::sync::{
@@ -60,6 +60,26 @@ impl App {
         }
         self.generation = self.generation.wrapping_add(1);
         self.state.loading = false;
+    }
+
+    /// Deliver loss of the worker through the normal error path. A send
+    /// rejected by the channel cannot have reached the server.
+    pub fn worker_lost(&mut self, dispatched: bool) -> Vec<Effect> {
+        self.accept(
+            self.generation,
+            Err(ApiError {
+                message: self
+                    .state
+                    .language
+                    .text(
+                        "The request worker has stopped",
+                        "Обработчик запросов завершился",
+                    )
+                    .into(),
+                uncertain: dispatched && self.mutation_pending(),
+                http_status: None,
+            }),
+        )
     }
 
     pub fn mutation_pending(&self) -> bool {
@@ -140,6 +160,14 @@ impl App {
                 format!("projects/{}/repository/commits?{page}", project()?)
             }
             View::Feed(Feed::Releases) => format!("projects/{}/releases?{page}", project()?),
+            View::Issues | View::IssueDetails | View::IssueComments => {
+                let base = c
+                    .project
+                    .as_ref()
+                    .map(|_| project().map(|id| format!("projects/{id}")))
+                    .transpose()?;
+                issues::endpoint(c, self.state.provider, base, &page, self.state.language)?
+            }
             View::Projects => match &c.group {
                 Some(group) => format!(
                     "groups/{}/projects?{page}&include_subgroups=true&with_shared=false&simple=true&order_by=last_activity_at&sort=desc&search={search}",
@@ -200,7 +228,7 @@ impl App {
                     "{prefix}merge_requests?{page}&state=opened&scope=all&order_by=updated_at&sort=desc&search={search}"
                 )
             }
-            View::MrDetails | View::MrDiff | View::MrNotes => {
+            View::MrDetails | View::MrDiff | View::MrNotes | View::ReviewComments => {
                 let iid = number(
                     c.mr.as_ref().ok_or(
                         self.state
@@ -212,6 +240,7 @@ impl App {
                 let base = format!("projects/{}/merge_requests/{iid}", project()?);
                 match c.view {
                     View::MrDiff => format!("{base}/diffs?{page}"),
+                    View::ReviewComments => format!("{base}/discussions?{page}"),
                     View::MrNotes => format!("{base}/notes?{page}&sort=asc&order_by=created_at"),
                     _ => base,
                 }
@@ -298,6 +327,10 @@ impl App {
                 View::Feed(Feed::Inbox) => format!("notifications?all=false&{page}"),
                 View::Feed(Feed::Commits) => format!("{}/commits?{page}", repo()?),
                 View::Feed(Feed::Releases) => format!("{}/releases?{page}", repo()?),
+                View::Issues | View::IssueDetails | View::IssueComments => {
+                    let base = c.project.as_ref().map(|_| repo()).transpose()?;
+                    issues::endpoint(c, self.state.provider, base, &page, self.state.language)?
+                }
                 View::Projects if !c.query.is_empty() => {
                     let query = if let Some(group) = &c.group {
                         format!("org:{} {}", string(group, "full_path"), c.query)
@@ -363,7 +396,7 @@ impl App {
                         encode(&format!("is:pr is:open {scope} {}", c.query))
                     )
                 }
-                View::MrDetails | View::MrDiff | View::MrNotes => {
+                View::MrDetails | View::MrDiff | View::MrNotes | View::ReviewComments => {
                     let iid = c.mr.as_ref().map(|v| number(v, "iid")).ok_or_else(|| {
                         self.state
                             .language
@@ -372,6 +405,7 @@ impl App {
                     })?;
                     match c.view {
                         View::MrDiff => format!("{}/pulls/{iid}/files?{page}", repo()?),
+                        View::ReviewComments => format!("{}/pulls/{iid}/comments?{page}", repo()?),
                         View::MrNotes => format!("{}/issues/{iid}/comments?{page}", repo()?),
                         _ => format!("{}/pulls/{iid}", repo()?),
                     }
@@ -402,6 +436,18 @@ impl App {
     }
 
     pub fn connect(&mut self, provider: Provider, host: String) -> Vec<Effect> {
+        if self.state.draft.is_some() {
+            self.state.error = Some(
+                self.state
+                    .language
+                    .text(
+                        "Finish or discard the draft before switching servers · q to review it",
+                        "Перед сменой сервера завершите или удалите черновик · q для просмотра",
+                    )
+                    .into(),
+            );
+            return Vec::new();
+        }
         if let Err(error) = crate::api::validate_host(&host) {
             self.state.error = Some(self.state.language.error_message(&error));
             return Vec::new();
@@ -417,6 +463,7 @@ impl App {
         self.state.rows.clear();
         self.state.object = Value::Null;
         self.state.text.clear();
+        self.state.diff.rows.clear();
         self.state.selected = 0;
         self.state.scroll = 0;
         self.state.scroll_x = 0;
@@ -452,6 +499,7 @@ impl App {
         self.state.rows.clear();
         self.state.object = Value::Null;
         self.state.text.clear();
+        self.state.diff.rows.clear();
         self.state.selected = 0;
         self.state.scroll = 0;
         self.state.scroll_x = 0;
@@ -488,10 +536,10 @@ impl App {
 
     fn localize_cached_text(&mut self) {
         let response = match self.state.context.view {
-            View::MrDetails if self.state.object.is_object() => {
+            View::IssueDetails | View::MrDetails if self.state.object.is_object() => {
                 Some(Response::Json(self.state.object.clone()))
             }
-            View::MrDiff | View::MrNotes => {
+            View::IssueComments | View::MrDiff | View::MrNotes | View::ReviewComments => {
                 Some(Response::Json(Value::Array(self.state.rows.clone())))
             }
             _ => None,
@@ -514,6 +562,18 @@ impl App {
                     .text(
                         "Project unavailable. Press * to remove it from favorites",
                         "Проект недоступен. * — убрать его из избранного",
+                    )
+                    .into(),
+            );
+            return Vec::new();
+        }
+        if view == View::Issues && !issues::enabled(&self.state) {
+            self.state.error = Some(
+                self.state
+                    .language
+                    .text(
+                        "Issues are disabled for this project",
+                        "Задачи в этом проекте отключены",
                     )
                     .into(),
             );
@@ -564,6 +624,7 @@ impl App {
             1 => View::Groups,
             2 => View::MergeRequests,
             3 => View::Favorites,
+            5 => View::Issues,
             _ => View::Projects,
         };
         self.navigate(Context {
@@ -639,6 +700,23 @@ impl App {
                 c.job = Some(row);
                 c.view = View::Trace;
             }
+            View::Issues => {
+                if c.project.is_none() {
+                    c.project = issues::project(&row, self.state.provider);
+                }
+                let iid = number(&row, "iid");
+                if c.project.is_none() || iid == 0 {
+                    self.state.error = Some(
+                        self.state
+                            .language
+                            .text("Invalid issue reference", "Неверная ссылка на задачу")
+                            .into(),
+                    );
+                    return Vec::new();
+                }
+                c.issue = Some(iid);
+                c.view = View::IssueDetails;
+            }
             View::MergeRequests => {
                 if c.project.is_none() && self.state.provider == Provider::Github {
                     c.project = row.get("_project").cloned();
@@ -671,13 +749,22 @@ impl App {
         self.navigate(c)
     }
 
+    pub fn resize(&mut self, width: u16) {
+        self.state.diff.terminal_width = width;
+    }
+
     fn move_selection(&mut self, delta: isize) {
         if self.state.focus == Focus::Sidebar {
             self.state.sidebar_selected = self
                 .state
                 .sidebar_selected
                 .saturating_add_signed(delta)
-                .min(4);
+                .min(5);
+        } else if self.state.context.view == View::MrDiff {
+            self.state.scroll = self
+                .state
+                .diff
+                .scroll(self.state.scroll, delta, self.state.focus);
         } else if self.state.context.view.is_text()
             || self.state.context.view == View::Overview
             || self.state.focus == Focus::Details
@@ -707,9 +794,12 @@ impl App {
             View::Projects
                 | View::Feed(_)
                 | View::Groups
+                | View::Issues
+                | View::IssueComments
                 | View::MergeRequests
                 | View::MrDiff
                 | View::MrNotes
+                | View::ReviewComments
                 | View::Pipelines
                 | View::Jobs
                 | View::Repository
@@ -734,8 +824,17 @@ impl App {
         if page == self.state.context.page {
             return Vec::new();
         }
+        self.replace_page()
+    }
+
+    fn replace_page(&mut self) -> Vec<Effect> {
         self.state.selected = 0;
         self.state.scroll = 0;
+        self.state.rows.clear();
+        self.state.text.clear();
+        self.state.diff.rows.clear();
+        self.state.scroll_x = 0;
+        self.can_next = false;
         self.refresh()
     }
 
@@ -938,9 +1037,6 @@ impl App {
     }
 
     fn ci_action(&mut self, action: &str) -> Vec<Effect> {
-        if self.state.read_only {
-            return self.write_disabled();
-        }
         if self.state.loading {
             return Vec::new();
         }
@@ -954,6 +1050,9 @@ impl App {
             View::Trace => ("jobs", self.state.context.job.as_ref()),
             _ => return Vec::new(),
         };
+        if self.state.read_only {
+            return self.write_disabled();
+        }
         let Some(record) = record else {
             return Vec::new();
         };
@@ -1067,6 +1166,8 @@ impl App {
             return Vec::new();
         };
         match popup {
+            Popup::Comment => crate::comment::key(&mut self.state, key)
+                .map_or_else(Vec::new, |request| self.fetch(request)),
             Popup::Workspace {
                 mut query,
                 mut selected,
@@ -1217,9 +1318,19 @@ impl App {
                                     self.text_search(true, true);
                                     return Vec::new();
                                 }
-                                self.state.context.page = 1;
-                                self.state.selected = 0;
-                                return self.refresh();
+                                let view = self.state.context.view;
+                                let local = matches!(
+                                    view,
+                                    View::Feed(_) | View::Repository | View::Jobs | View::Favorites
+                                ) || (self.state.provider == Provider::Github
+                                    && matches!(
+                                        view,
+                                        View::Branches | View::Groups | View::Issues
+                                    ));
+                                if !local {
+                                    self.state.context.page = 1;
+                                }
+                                return self.replace_page();
                             }
                             InputPurpose::Host => {
                                 if let Err(error) = crate::api::validate_host(&value) {
@@ -1245,6 +1356,9 @@ impl App {
 
     pub fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            if crate::comment::guard_exit(&mut self.state) {
+                return Vec::new();
+            }
             return vec![Effect::Exit];
         }
         if self.state.popup.is_some() {
@@ -1270,8 +1384,25 @@ impl App {
                 .into();
             return Vec::new();
         }
+        // Search results can carry an issue ID instead of the PR's ID.
+        if self.state.context.view == View::MrDetails
+            && matches!(key.code, KeyCode::Char('u' | 'd' | 'c'))
+            && (self.state.loading || !self.state.object.is_object() || self.state.error.is_some())
+        {
+            return Vec::new();
+        }
         match key.code {
+            KeyCode::Char('q') if crate::comment::guard_exit(&mut self.state) => Vec::new(),
             KeyCode::Char('q') => vec![Effect::Exit],
+            KeyCode::Char('a')
+                if matches!(self.state.context.view, View::MrNotes | View::IssueComments) =>
+            {
+                if self.state.read_only {
+                    return self.write_disabled();
+                }
+                crate::comment::open(&mut self.state);
+                Vec::new()
+            }
             KeyCode::Char('G') => vec![Effect::SwitchProvider],
             KeyCode::Char('L') => {
                 self.state.language = self.state.language.toggle();
@@ -1372,12 +1503,52 @@ impl App {
             KeyCode::Char('2') => self.global(1),
             KeyCode::Char('3') => self.global(2),
             KeyCode::Char('H') => self.global(4),
+            KeyCode::Char('4') => self.global(5),
+            KeyCode::Char('i') => self.project_view(View::Issues),
+            KeyCode::Char('c')
+                if self.state.context.view == View::IssueDetails
+                    && self.state.object.is_object()
+                    && !self.state.loading
+                    && self.state.error.is_none() =>
+            {
+                let mut c = self.state.context.clone();
+                c.view = View::IssueComments;
+                c.page = 1;
+                c.query.clear();
+                self.navigate(c)
+            }
             KeyCode::Char('o') => self.project_view(View::Overview),
             KeyCode::Char('p') => self.project_view(View::Pipelines),
             KeyCode::Char('m') => self.project_view(View::MergeRequests),
             KeyCode::Char('b') => self.project_view(View::Branches),
             KeyCode::Char('f') => self.project_view(View::Repository),
             KeyCode::Char('s') => self.project_view(View::Settings),
+            KeyCode::Char(key @ ('}' | '{' | 'J' | 'K'))
+                if self.state.context.view == View::MrDiff =>
+            {
+                crate::diff::jump(&mut self.state, key);
+                Vec::new()
+            }
+            KeyCode::Char('v') if self.state.context.view == View::MrDiff => {
+                self.state.diff.split = !self.state.diff.split;
+                self.state.status = if self.state.diff.split {
+                    self.state.language.text(
+                        "Split in the main pane at 110+ terminal columns",
+                        "Два столбца в основной панели при ширине окна от 110 символов",
+                    )
+                } else {
+                    self.state.language.text("Unified diff", "Единый дифф")
+                }
+                .into();
+                Vec::new()
+            }
+            KeyCode::Char('u') if self.state.context.mr.is_some() => {
+                let mut c = self.state.context.clone();
+                c.view = View::ReviewComments;
+                c.page = 1;
+                c.query.clear();
+                self.navigate(c)
+            }
             KeyCode::Char('d') if self.state.context.mr.is_some() => {
                 let mut c = self.state.context.clone();
                 c.view = View::MrDiff;
@@ -1399,7 +1570,14 @@ impl App {
             KeyCode::Char('e') if self.state.context.view == View::Settings => self.edit_setting(),
             KeyCode::Char('/') => {
                 self.state.popup = Some(Popup::Input {
-                    title: if self.state.context.view == View::Pipelines {
+                    title: if self.state.context.view == View::Issues
+                        && self.state.provider == Provider::Github
+                    {
+                        self.state.language.text(
+                            "Filter this page by title, body, label or assignee",
+                            "На странице по заголовку, тексту, метке или исполнителю",
+                        )
+                    } else if self.state.context.view == View::Pipelines {
                         self.state.language.text(
                             "Filter by exact branch name",
                             "Фильтр по точному имени ветки",
@@ -1464,6 +1642,12 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if matches!(self.state.popup, Some(Popup::Comment))
+            && let Some(draft) = &mut self.state.draft
+        {
+            draft.insert(text, self.state.language);
+            return;
+        }
         let settings = self.state.settings();
         if let Some(Popup::Workspace { query, selected }) = &mut self.state.popup {
             query.extend(
@@ -1491,6 +1675,10 @@ impl App {
         let was_mutation = self.mutation_pending();
         self.active = None;
         self.state.loading = false;
+        let mut result = result;
+        if crate::comment::receive(&mut self.state, &mut result) {
+            return Vec::new();
+        }
         match result {
             Err(mut error) => {
                 error.message = self.state.language.error_message(&error.message);
@@ -1515,6 +1703,15 @@ impl App {
             }
             Ok(response) if was_mutation => {
                 if let Response::Json(value) = response {
+                    if matches!(self.state.context.view, View::MrNotes | View::IssueComments) {
+                        let id = number(&value, "id");
+                        self.after_load = Some(crate::tr!(
+                            self.state.language,
+                            "Comment #{id} posted · check later pages if needed",
+                            "Комментарий #{id} опубликован · проверьте следующие страницы"
+                        ));
+                        return self.refresh();
+                    }
                     if self.state.context.view == View::Settings {
                         self.state.context.project = Some(value.clone());
                         self.state.object = value;
@@ -1580,7 +1777,10 @@ impl App {
                 }
             }
             Response::Json(value) => {
-                if matches!(view, View::Overview | View::Settings | View::MrDetails) {
+                if matches!(
+                    view,
+                    View::Overview | View::Settings | View::IssueDetails | View::MrDetails
+                ) {
                     if !value.is_object() {
                         return Err(self
                             .state
@@ -1590,6 +1790,45 @@ impl App {
                                 "Сервер вернул неверный формат объекта",
                             )
                             .into());
+                    }
+                    if view == View::IssueDetails {
+                        issues::validate(&value, &self.state)?;
+                        self.state.context.issue_id = value["id"].as_u64();
+                        self.state.text = issues::details(&value, self.state.language);
+                        self.state.object = value;
+                        return Ok(());
+                    }
+                    if view == View::MrDetails {
+                        let ctx = &self.state.context;
+                        let matches_project = ctx.project.as_ref().is_some_and(|p| {
+                            let id = number(p, "id");
+                            match self.state.provider {
+                                Provider::Gitlab => id > 0 && number(&value, "project_id") == id,
+                                Provider::Github => {
+                                    let repo = &value["_project"];
+                                    let path = string(p, "path_with_namespace");
+                                    !path.is_empty()
+                                        && path.eq_ignore_ascii_case(string(repo, "full_name"))
+                                        && number(repo, "id") > 0
+                                        && (id == 0 || number(repo, "id") == id)
+                                }
+                            }
+                        });
+                        let iid = number(&value, "iid");
+                        if !matches_project
+                            || iid == 0
+                            || number(&value, "id") == 0
+                            || !ctx.mr.as_ref().is_some_and(|m| number(m, "iid") == iid)
+                        {
+                            return Err(self
+                                .state
+                                .language
+                                .text(
+                                    "Unexpected change request or project. Refresh the list.",
+                                    "Ответ относится к другому запросу или проекту. Обнови список.",
+                                )
+                                .into());
+                        }
                     }
                     self.state.object = value.clone();
                     if view == View::MrDetails {
@@ -1603,8 +1842,8 @@ impl App {
                         self.state.context.mr = Some(value.clone());
                         self.state.text = crate::tr!(
                             self.state.language,
-                            "{}{}  {}\n\n{} → {}\nStatus: {}\nAuthor: {}\n\n{}\n\n{}",
-                            "{}{}  {}\n\n{} → {}\nСтатус: {}\nАвтор: {}\n\n{}\n\n{}",
+                            "{}{}  {}\n\n{} → {}\nStatus: {}\nAuthor: {}\n{}\n\n{}\n\n{}",
+                            "{}{}  {}\n\n{} → {}\nСтатус: {}\nАвтор: {}\n{}\n\n{}\n\n{}",
                             self.state.provider.mr_prefix(),
                             number(&value, "iid"),
                             string(&value, "title"),
@@ -1615,6 +1854,11 @@ impl App {
                                 .pointer("/author/name")
                                 .and_then(Value::as_str)
                                 .unwrap_or("—"),
+                            crate::review::summary(
+                                &value,
+                                self.state.language,
+                                self.state.provider
+                            ),
                             string(&value, "description"),
                             string(&value, "web_url")
                         );
@@ -1647,7 +1891,11 @@ impl App {
                             "GitHub ограничивает этот список 1000 результатами; уточните поиск",
                         ));
                     }
-                    self.state.rows = items.clone();
+                    self.state.rows = if view == View::Issues {
+                        issues::list(items, &self.state)?
+                    } else {
+                        items.clone()
+                    };
                     if let View::Feed(feed) = view {
                         let query = self.state.context.query.to_lowercase();
                         let lang = self.state.language;
@@ -1671,6 +1919,16 @@ impl App {
                             ),
                         });
                     }
+                    if view == View::Issues
+                        && self.state.provider == Provider::Github
+                        && (!self.state.context.query.is_empty()
+                            || self.state.rows.is_empty() && self.can_next)
+                    {
+                        self.notice(self.state.language.text(
+                            "Filtered on this page · PRs hidden · [ / ] change page",
+                            "Фильтр по странице · PR скрыты · [ / ] перелистнуть",
+                        ));
+                    }
                     if (matches!(view, View::Jobs | View::Repository | View::Favorites)
                         || self.state.provider == Provider::Github
                             && matches!(view, View::Branches | View::Groups))
@@ -1687,31 +1945,28 @@ impl App {
                         ));
                     }
                     if view == View::MrDiff {
-                        self.state.text = items
-                            .iter()
-                            .map(|file| {
-                                format!(
-                                    "diff --git a/{} b/{}\n{}{}",
-                                    string(file, "old_path"),
-                                    string(file, "new_path"),
-                                    if file.get("too_large").and_then(Value::as_bool) == Some(true)
-                                        || file.get("collapsed").and_then(Value::as_bool)
-                                            == Some(true)
-                                    {
-                                        self.state.language.text(
-                                            if self.state.provider==Provider::Github {"[GitHub did not include a text patch for this file]\n"}else{"[GitLab limited the diff for this file]\n"},
-                                            if self.state.provider==Provider::Github {"[GitHub не вернул текстовый дифф этого файла]\n"}else{"[GitLab ограничил дифф этого файла]\n"},
-                                        )
-                                    } else {
-                                        ""
-                                    },
-                                    string(file, "diff")
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
+                        if self.state.provider == Provider::Github
+                            && self.state.context.page as usize >= 3000 / PAGE_SIZE
+                        {
+                            self.can_next = false;
+                        }
+                        self.state.text =
+                            self.state
+                                .diff
+                                .load(items, self.state.language, self.state.provider);
+                        self.state.scroll = self
+                            .state
+                            .scroll
+                            .min(self.state.diff.rows.len().saturating_sub(1) as u16);
                     }
-                    if view == View::MrNotes {
+                    if view == View::ReviewComments {
+                        self.state.text = crate::review::comments(
+                            items,
+                            self.state.language,
+                            self.state.provider,
+                        )?;
+                    }
+                    if matches!(view, View::IssueComments | View::MrNotes) {
                         self.state.text = items
                             .iter()
                             .map(|note| {
@@ -1777,6 +2032,31 @@ mod tests {
     fn finish(app: &mut App, value: Value) {
         let id = app.generation;
         app.accept(id, Ok(Response::Json(value)));
+    }
+    #[test]
+    fn failed_page_cannot_offer_previous_pipeline_and_feed_search_keeps_page() {
+        let mut app = App::new("example.org".into(), true);
+        app.state.context.project = Some(json!({"id":101}));
+        app.state.context.view = View::Pipelines;
+        app.refresh();
+        finish(&mut app, Value::Array(vec![json!({"id":12}); PAGE_SIZE]));
+        app.key(key(']'));
+        app.accept(
+            app.generation,
+            Err(ApiError {
+                message: "offline".into(),
+                uncertain: false,
+                http_status: None,
+            }),
+        );
+        assert!(app.state.rows.is_empty());
+        app.key(key('r'));
+        assert!(app.state.popup.is_none());
+        app.state.context.view = View::Feed(Feed::Commits);
+        app.key(key('/'));
+        app.key(key('x'));
+        app.key(enter());
+        assert_eq!(app.state.context.page, 2);
     }
     #[test]
     fn read_only_denies_ci_and_settings_even_at_dispatch() {
@@ -2105,7 +2385,8 @@ mod tests {
         let mut mr = App::new("example.org".into(), true);
         mr.state.context.project = Some(json!({"id":7}));
         mr.state.context.view = View::MrDetails;
-        let source = json!({"iid":3,"title":"Описание / Description","description":"Проекты / Projects","state":"opened"});
+        mr.state.context.mr = Some(json!({"iid":3}));
+        let source = json!({"id":33,"project_id":7,"iid":3,"title":"Описание / Description","description":"Проекты / Projects","state":"opened"});
         mr.apply(Response::Json(source.clone())).unwrap();
         assert!(mr.state.text.contains("Status:"));
         mr.key(key('f'));

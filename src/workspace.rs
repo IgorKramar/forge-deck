@@ -124,7 +124,9 @@ pub(crate) fn commands(state: &State, query: &str) -> Vec<Command> {
         ] {
             push(key, state.title(view), name);
         }
-        push('i', l.text("Project issues", "Задачи проекта"), name);
+        if crate::issues::enabled(state) {
+            push('i', l.text("Project issues", "Задачи проекта"), name);
+        }
         push('h', l.text("Commit history", "История коммитов"), name);
         push('t', l.text("Releases", "Релизы"), name);
     }
@@ -142,5 +144,6 @@ pub(crate) fn commands(state: &State, query: &str) -> Vec<Command> {
             || e.label.to_lowercase().contains(&filter)
             || e.detail.to_lowercase().contains(&filter)
     });
+    entries.sort_by_key(|entry| entry.key != query);
     entries
 }
